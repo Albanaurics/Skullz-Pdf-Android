@@ -11,6 +11,32 @@ enum class ReadingMode(val label: String) {
     REFLOW("Reflow")
 }
 
+enum class PageTurnAnimation(val label: String, val description: String) {
+    CURL("Paper Curl", "Physical book leaf with spine shadow"),
+    BOOK_3D("3D Flip", "Smooth hardcover page rotation"),
+    SLIDE("Slide", "Clean crisp horizontal slide"),
+    FADE("Fade", "Gentle e-ink style crossfade"),
+    NONE("None", "Instant page turn")
+}
+
+enum class QuickAction(val label: String) {
+    TOC("TOC"),
+    MARKS("Marks"),
+    THEME("Theme"),
+    MODE("Mode"),
+    COMFORT("Comfort"),
+    SEARCH("Search"),
+    ORIENTATION("Rotate"),
+    CROP("Crop"),
+    DUAL_PAGE("2-Up"),
+    INFO("Info"),
+    OPEN("Open");
+
+    companion object {
+        val defaultActions = listOf(TOC, MARKS, THEME, MODE, COMFORT)
+    }
+}
+
 data class RecolorPreset(
     val id: String,
     val name: String,
@@ -33,16 +59,19 @@ data class RecolorPreset(
 
 data class ReaderSettings(
     val recolor: Boolean = false,
+    val defaultRecolorEnabled: Boolean = false,
     val recolorLightHex: String = "#111111",
     val recolorDarkHex: String = "#E5E5E5",
     val recolorKeepHue: Boolean = false,
     val recolorReverseVideo: Boolean = false,
     val fitMode: FitMode = FitMode.WIDTH,
     val readingMode: ReadingMode = ReadingMode.SCROLL,
+    val pageTurnAnimation: PageTurnAnimation = PageTurnAnimation.CURL,
+    val quickActions: List<QuickAction> = QuickAction.defaultActions,
     val dualPage: Boolean = false,
     val showStatusBar: Boolean = true,
     val autoCropMargins: Boolean = false,
-    val screenDimmer: Float = 0f, // 0f = normal, up to 0.8f = ultra-dim night reading
+    val screenDimmer: Float = 0f,
     val keepScreenOn: Boolean = true,
     val tapZonesEnabled: Boolean = true,
     val volumeKeyPageTurn: Boolean = true,

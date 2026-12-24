@@ -18,9 +18,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.view.WindowCompat
 import com.skullz.pdf.ui.ReaderViewModel
+import com.skullz.pdf.ui.components.HomeSettingsSheet
 import com.skullz.pdf.ui.screens.HomeScreen
 import com.skullz.pdf.ui.screens.ReaderScreen
 import com.skullz.pdf.ui.theme.SkullzColors
@@ -88,11 +92,14 @@ class MainActivity : ComponentActivity() {
                             onCloseDocument = { viewModel.closeDocument() }
                         )
                     } else {
+                        var showHomeSettings by remember { mutableStateOf(false) }
+
                         HomeScreen(
                             recentDocuments = uiState.recentDocuments,
                             errorMessage = uiState.errorMessage,
                             onDismissError = { viewModel.clearError() },
                             onPickFile = { launchFilePicker() },
+                            onOpenSettings = { showHomeSettings = true },
                             onOpenRecent = { doc ->
                                 val uri = Uri.parse(doc.uriString)
                                 viewModel.openDocument(uri, doc.displayName)
@@ -101,6 +108,23 @@ class MainActivity : ComponentActivity() {
                                 viewModel.removeRecent(doc.uriString)
                             }
                         )
+
+                        if (showHomeSettings) {
+                            HomeSettingsSheet(
+                                settings = uiState.settings,
+                                onToggleDefaultRecolor = { viewModel.toggleDefaultRecolor() },
+                                onApplyPreset = { viewModel.applyRecolorPreset(it) },
+                                onSetReadingMode = { viewModel.setReadingMode(it) },
+                                onSetPageTurnAnim = { viewModel.setPageTurnAnimation(it) },
+                                onToggleAutoCrop = { viewModel.toggleAutoCropMargins() },
+                                onToggleKeepScreenOn = { viewModel.toggleKeepScreenOn() },
+                                onToggleTapZones = { viewModel.toggleTapZones() },
+                                onToggleVolumeKeys = { viewModel.toggleVolumeKeyPageTurn() },
+                                onToggleLandscape = { viewModel.toggleLandscapeMode() },
+                                onClearRecents = { viewModel.clearAllRecents() },
+                                onDismiss = { showHomeSettings = false }
+                            )
+                        }
                     }
                 }
             }

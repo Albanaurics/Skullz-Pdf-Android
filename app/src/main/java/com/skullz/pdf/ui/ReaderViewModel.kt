@@ -10,7 +10,9 @@ import com.skullz.pdf.data.DocMetadata
 import com.skullz.pdf.data.DocPositionHistory
 import com.skullz.pdf.data.FitMode
 import com.skullz.pdf.data.PageSizeInfo
+import com.skullz.pdf.data.PageTurnAnimation
 import com.skullz.pdf.data.PreferencesStore
+import com.skullz.pdf.data.QuickAction
 import com.skullz.pdf.data.ReaderSettings
 import com.skullz.pdf.data.ReadingMode
 import com.skullz.pdf.data.RecentDocument
@@ -101,7 +103,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 val bookmarks = store.loadBookmarks(uriStr)
                 val restoredPage = history.pageIndex.coerceIn(0, (basicMeta.pageCount - 1).coerceAtLeast(0))
                 val updatedSettings = _uiState.value.settings.let { s ->
-                    if (history.recolor != null) s.copy(recolor = history.recolor) else s
+                    val effectiveRecolor = history.recolor ?: s.defaultRecolorEnabled
+                    s.copy(recolor = effectiveRecolor)
                 }
 
                 store.upsertRecentDocument(
@@ -328,6 +331,46 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     fun setReflowFontSize(sizeSp: Float) {
         val clamped = sizeSp.coerceIn(13f, 30f)
         saveAndUpdateSettings { it.copy(reflowFontSizeSp = clamped) }
+    }
+
+    fun setPageTurnAnimation(anim: PageTurnAnimation) {
+        saveAndUpdateSettings { it.copy(pageTurnAnimation = anim) }
+        showToast("Animation: ${anim.label}")
+    }
+
+    fun toggleDefaultRecolor() {
+        val nextVal = !_uiState.value.settings.defaultRecolorEnabled
+        saveAndUpdateSettings { it.copy(defaultRecolorEnabled = nextVal, recolor = nextVal) }
+        showToast(if (nextVal) "Default recolor ON" else "Default recolor OFF")
+    }
+
+    fun toggleQuickAction(action: QuickAction) {
+        val current = _uiState.value.settings.quickActions.toMutableList()
+        if (action in current) {
+            if (current.size <= 3) {
+                showToast("Keep at least 3 actions")
+                return
+            }
+            current.remove(action)
+        } else {
+            if (current.size >= 8) {
+                showToast("Max 8 quick actions")
+                return
+            }
+            current.add(action)
+        }
+        saveAndUpdateSettings { it.copy(quickActions = current) }
+    }
+
+    fun resetQuickActions() {
+        saveAndUpdateSettings { it.copy(quickActions = QuickAction.defaultActions) }
+        showToast("Bottom bar reset")
+    }
+
+    fun clearAllRecents() {
+        store.clearAllRecents()
+        _uiState.update { it.copy(recentDocuments = emptyList()) }
+        showToast("Recent list cleared")
     }
 
     fun toggleDualPage() {

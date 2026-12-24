@@ -40,6 +40,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.skullz.pdf.data.FitMode
+import com.skullz.pdf.data.PageTurnAnimation
+import com.skullz.pdf.data.QuickAction
 import com.skullz.pdf.data.ReaderSettings
 import com.skullz.pdf.data.ReadingMode
 import com.skullz.pdf.data.RecolorPreset
@@ -51,6 +53,9 @@ import com.skullz.pdf.ui.theme.SkullzColors
 fun ReadingSettingsSheet(
     settings: ReaderSettings,
     onSetReadingMode: (ReadingMode) -> Unit,
+    onSetPageTurnAnim: (PageTurnAnimation) -> Unit,
+    onToggleQuickAction: (QuickAction) -> Unit,
+    onResetQuickActions: () -> Unit,
     onSetFitMode: (FitMode) -> Unit,
     onToggleDualPage: () -> Unit,
     onToggleAutoCrop: () -> Unit,
@@ -68,7 +73,7 @@ fun ReadingSettingsSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    // Half-height sheet + subtle transparent scrim so the live PDF stays clearly visible above!
+    // Half-height sheet with nearly transparent scrim so the live PDF stays clearly visible above
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -79,7 +84,7 @@ fun ReadingSettingsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.47f)
+                .fillMaxHeight(0.49f)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp)
@@ -111,7 +116,7 @@ fun ReadingSettingsSheet(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Quick Theme Row (live preview visible on PDF above!)
+            // Quick Theme Row
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -197,7 +202,7 @@ fun ReadingSettingsSheet(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // 3-way Reading Mode selector: Scroll | Book | Reflow
+            // 3-way Reading Mode selector
             Text(
                 text = "READING MODE",
                 fontFamily = FontFamily.Monospace,
@@ -295,6 +300,52 @@ fun ReadingSettingsSheet(
                 }
             }
 
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Page Flip Animations Section
+            Text(
+                text = "PAGE FLIP ANIMATIONS",
+                fontFamily = FontFamily.Monospace,
+                fontSize = 10.sp,
+                letterSpacing = 1.sp,
+                color = SkullzColors.TextSubtle
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                PageTurnAnimation.entries.forEach { anim ->
+                    val selected = settings.pageTurnAnimation == anim
+                    Surface(
+                        color = if (selected) SkullzColors.TextBright else SkullzColors.SurfaceElevated,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, if (selected) SkullzColors.TextBright else SkullzColors.Border),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onSetPageTurnAnim(anim) }
+                    ) {
+                        Text(
+                            text = anim.label,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (selected) SkullzColors.Background else SkullzColors.TextPrimary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = settings.pageTurnAnimation.description,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 10.sp,
+                color = SkullzColors.TextMuted
+            )
+
             // Reflow Font Size slider (only when Reflow mode is active)
             if (settings.readingMode == ReadingMode.REFLOW) {
                 Spacer(modifier = Modifier.height(12.dp))
@@ -330,7 +381,7 @@ fun ReadingSettingsSheet(
                 )
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             // Night Brightness Dimmer
             Row(
@@ -364,7 +415,63 @@ fun ReadingSettingsSheet(
                 modifier = Modifier.height(30.dp)
             )
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(12.dp))
+            HorizontalDivider(color = SkullzColors.Border)
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Customizable Bottom Toolbar section
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "BOTTOM QUICK BAR (${settings.quickActions.size}/8)",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    letterSpacing = 1.sp,
+                    color = SkullzColors.TextSubtle
+                )
+                Text(
+                    text = "Reset",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    color = SkullzColors.TextMuted,
+                    modifier = Modifier.clickable { onResetQuickActions() }
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                QuickAction.entries.forEach { action ->
+                    val enabled = action in settings.quickActions
+                    Surface(
+                        color = if (enabled) SkullzColors.TextBright else SkullzColors.SurfaceElevated,
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (enabled) SkullzColors.TextBright else SkullzColors.Border
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { onToggleQuickAction(action) }
+                    ) {
+                        Text(
+                            text = if (enabled) "✓ ${action.label}" else "+ ${action.label}",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            color = if (enabled) SkullzColors.Background else SkullzColors.TextPrimary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
             HorizontalDivider(color = SkullzColors.Border)
             Spacer(modifier = Modifier.height(4.dp))
 

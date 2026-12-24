@@ -15,14 +15,27 @@ class PreferencesStore(context: Context) {
         val fitMode = FitMode.entries.find { it.name == fitName } ?: FitMode.WIDTH
         val modeName = prefs.getString(KEY_READING_MODE, ReadingMode.SCROLL.name) ?: ReadingMode.SCROLL.name
         val readingMode = ReadingMode.entries.find { it.name == modeName } ?: ReadingMode.SCROLL
+        val animName = prefs.getString(KEY_PAGE_TURN_ANIM, PageTurnAnimation.CURL.name) ?: PageTurnAnimation.CURL.name
+        val pageTurnAnim = PageTurnAnimation.entries.find { it.name == animName } ?: PageTurnAnimation.CURL
+        val rawActions = prefs.getString(KEY_QUICK_ACTIONS, null)
+        val quickActions = if (rawActions.isNullOrBlank()) {
+            QuickAction.defaultActions
+        } else {
+            rawActions.split(",")
+                .mapNotNull { name -> QuickAction.entries.find { it.name == name.trim() } }
+                .ifEmpty { QuickAction.defaultActions }
+        }
         return ReaderSettings(
             recolor = prefs.getBoolean(KEY_RECOLOR, false),
+            defaultRecolorEnabled = prefs.getBoolean(KEY_DEFAULT_RECOLOR, false),
             recolorLightHex = prefs.getString(KEY_RECOLOR_LIGHT, "#111111") ?: "#111111",
             recolorDarkHex = prefs.getString(KEY_RECOLOR_DARK, "#E5E5E5") ?: "#E5E5E5",
             recolorKeepHue = prefs.getBoolean(KEY_RECOLOR_KEEP_HUE, false),
             recolorReverseVideo = prefs.getBoolean(KEY_RECOLOR_REVERSE_VIDEO, false),
             fitMode = fitMode,
             readingMode = readingMode,
+            pageTurnAnimation = pageTurnAnim,
+            quickActions = quickActions,
             dualPage = prefs.getBoolean(KEY_DUAL_PAGE, false),
             showStatusBar = prefs.getBoolean(KEY_SHOW_STATUS_BAR, true),
             autoCropMargins = prefs.getBoolean(KEY_AUTO_CROP, false),
@@ -38,12 +51,15 @@ class PreferencesStore(context: Context) {
     fun saveSettings(settings: ReaderSettings) {
         prefs.edit()
             .putBoolean(KEY_RECOLOR, settings.recolor)
+            .putBoolean(KEY_DEFAULT_RECOLOR, settings.defaultRecolorEnabled)
             .putString(KEY_RECOLOR_LIGHT, settings.recolorLightHex)
             .putString(KEY_RECOLOR_DARK, settings.recolorDarkHex)
             .putBoolean(KEY_RECOLOR_KEEP_HUE, settings.recolorKeepHue)
             .putBoolean(KEY_RECOLOR_REVERSE_VIDEO, settings.recolorReverseVideo)
             .putString(KEY_FIT_MODE, settings.fitMode.name)
             .putString(KEY_READING_MODE, settings.readingMode.name)
+            .putString(KEY_PAGE_TURN_ANIM, settings.pageTurnAnimation.name)
+            .putString(KEY_QUICK_ACTIONS, settings.quickActions.joinToString(",") { it.name })
             .putBoolean(KEY_DUAL_PAGE, settings.dualPage)
             .putBoolean(KEY_SHOW_STATUS_BAR, settings.showStatusBar)
             .putBoolean(KEY_AUTO_CROP, settings.autoCropMargins)
@@ -92,6 +108,10 @@ class PreferencesStore(context: Context) {
     fun removeRecentDocument(uriString: String) {
         val filtered = loadRecentDocuments().filterNot { it.uriString == uriString }
         saveRecentDocuments(filtered)
+    }
+
+    fun clearAllRecents() {
+        prefs.edit().remove(KEY_RECENTS).apply()
     }
 
     private fun saveRecentDocuments(list: List<RecentDocument>) {
@@ -188,12 +208,15 @@ class PreferencesStore(context: Context) {
         private const val MAX_RECENTS = 25
 
         private const val KEY_RECOLOR = "recolor"
+        private const val KEY_DEFAULT_RECOLOR = "default_recolor_enabled"
         private const val KEY_RECOLOR_LIGHT = "recolor_light"
         private const val KEY_RECOLOR_DARK = "recolor_dark"
         private const val KEY_RECOLOR_KEEP_HUE = "recolor_keep_hue"
         private const val KEY_RECOLOR_REVERSE_VIDEO = "recolor_reverse_video"
         private const val KEY_FIT_MODE = "fit_mode"
         private const val KEY_READING_MODE = "reading_mode"
+        private const val KEY_PAGE_TURN_ANIM = "page_turn_animation"
+        private const val KEY_QUICK_ACTIONS = "quick_actions"
         private const val KEY_DUAL_PAGE = "dual_page"
         private const val KEY_SHOW_STATUS_BAR = "show_status_bar"
         private const val KEY_AUTO_CROP = "auto_crop_margins"

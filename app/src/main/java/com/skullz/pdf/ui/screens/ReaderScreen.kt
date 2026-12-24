@@ -9,12 +9,14 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroidSize
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -43,13 +45,16 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Contrast
+import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.List
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Subject
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ViewAgenda
+import androidx.compose.material.icons.rounded.ViewColumn
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -69,6 +74,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
@@ -76,6 +82,7 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
@@ -86,6 +93,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.skullz.pdf.data.FitMode
+import com.skullz.pdf.data.PageTurnAnimation
+import com.skullz.pdf.data.QuickAction
 import com.skullz.pdf.data.ReadingMode
 import com.skullz.pdf.data.parseHexColor
 import com.skullz.pdf.pdf.RecolorProcessor
@@ -124,6 +133,7 @@ fun ReaderScreen(
 
     val settings = uiState.settings
     val readingMode = settings.readingMode
+    val pageTurnAnim = settings.pageTurnAnimation
     val isDual = settings.dualPage && readingMode != ReadingMode.REFLOW
     val isPagedOrReflow = readingMode == ReadingMode.PAGED || readingMode == ReadingMode.REFLOW
     val rowCount = remember(uiState.pageCount, isDual) {
@@ -137,7 +147,7 @@ fun ReaderScreen(
         pageCount = { rowCount }
     )
 
-    // Debounce zoom bucket so pinching stays silky-smooth while settled zoom re-renders crisp vectors
+    // Debounce zoom bucket so pinching stays smooth while settled zoom re-renders crisp vectors
     LaunchedEffect(scale) {
         val targetBucket = when {
             scale <= 1.15f -> 1.0f
@@ -151,7 +161,6 @@ fun ReaderScreen(
         }
     }
 
-    // Track visible page index across Scroll, Book, and Reflow modes
     val activeRow by remember(isPagedOrReflow, rowCount) {
         derivedStateOf {
             if (isPagedOrReflow) pagerState.currentPage else listState.firstVisibleItemIndex
@@ -162,9 +171,12 @@ fun ReaderScreen(
             .coerceIn(0, (uiState.pageCount - 1).coerceAtLeast(0))
         viewModel.onVisiblePageChanged(page)
         if (!isScrubbing) scrubPage = page.toFloat()
+        if (isPagedOrReflow && scale > 1.02f) {
+            // Reset pan smoothly when turning pages in Book mode
+            offset = Offset.Zero
+        }
     }
 
-    // Handle programmatic jumps (resume history, TOC, bookmark, search, scrubber)
     LaunchedEffect(uiState.jumpRequestNonce) {
         val target = uiState.jumpRequestPage ?: return@LaunchedEffect
         val row = (if (isDual) target / 2 else target).coerceIn(0, rowCount - 1)
@@ -176,26 +188,28 @@ fun ReaderScreen(
         viewModel.clearJumpRequest()
     }
 
-    // Handle tap zones & volume key page steps
     LaunchedEffect(uiState.pageStepNonce) {
         val delta = uiState.pageStepDelta
         if (delta == 0) return@LaunchedEffect
         val targetRow = (activeRow + delta).coerceIn(0, rowCount - 1)
         if (isPagedOrReflow) {
-            pagerState.animateScrollToPage(targetRow)
+            if (pageTurnAnim == PageTurnAnimation.NONE) {
+                pagerState.scrollToPage(targetRow)
+            } else {
+                pagerState.animateScrollToPage(targetRow)
+            }
         } else {
             listState.animateScrollToItem(targetRow)
         }
         viewModel.clearPageStep()
     }
 
-    // Sync position when switching between Scroll, Book, and Reflow modes
     LaunchedEffect(readingMode, isDual) {
         val row = (if (isDual) uiState.currentPage / 2 else uiState.currentPage)
             .coerceIn(0, rowCount - 1)
+        offset = Offset.Zero
         if (readingMode == ReadingMode.REFLOW) {
             scale = 1f
-            offset = Offset.Zero
         }
         if (isPagedOrReflow) {
             pagerState.scrollToPage(row)
@@ -294,11 +308,13 @@ fun ReaderScreen(
                                     viewModel.updateZoom(1f)
                                 } else {
                                     scale = 2.0f
+                                    offset = Offset.Zero
                                     viewModel.updateZoom(2.0f)
                                 }
                             }
                         )
                     }
+                    // Full 2D zoom & smooth panning (works properly in both Portrait AND Landscape!)
                     .pointerInput(readingMode) {
                         if (readingMode == ReadingMode.REFLOW) return@pointerInput
                         awaitEachGesture {
@@ -310,8 +326,9 @@ fun ReaderScreen(
                                     val zoomChange = event.calculateZoom()
                                     val panChange = event.calculatePan()
                                     val centroidSize = event.calculateCentroidSize(useCurrent = false)
-                                    val shouldZoom = pointerCount >= 2 && (abs(1f - zoomChange) > 0.005f || centroidSize > 0f)
-                                    if (shouldZoom) {
+                                    val isPinch = pointerCount >= 2 && (abs(1f - zoomChange) > 0.004f || centroidSize > 0f)
+
+                                    if (isPinch) {
                                         val nextScale = (scale * zoomChange).coerceIn(1f, 4f)
                                         val maxPanX = (size.width * (nextScale - 1f)) * 0.5f
                                         val maxPanY = (size.height * (nextScale - 1f)) * 0.5f
@@ -328,12 +345,23 @@ fun ReaderScreen(
                                         event.changes.forEach { if (it.positionChanged()) it.consume() }
                                     } else if (scale > 1.02f && pointerCount == 1) {
                                         val maxPanX = (size.width * (scale - 1f)) * 0.5f
-                                        if (abs(panChange.x) > abs(panChange.y) * 0.7f && maxPanX > 0f) {
-                                            offset = Offset(
-                                                x = (offset.x + panChange.x).coerceIn(-maxPanX, maxPanX),
-                                                y = offset.y
-                                            )
+                                        val maxPanY = (size.height * (scale - 1f)) * 0.5f
+
+                                        if (readingMode == ReadingMode.PAGED) {
+                                            // Full smooth X + Y pan in Book mode so you can inspect the entire zoomed page!
+                                            val nextX = (offset.x + panChange.x).coerceIn(-maxPanX, maxPanX)
+                                            val nextY = (offset.y + panChange.y).coerceIn(-maxPanY, maxPanY)
+                                            offset = Offset(nextX, nextY)
                                             event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                        } else {
+                                            // Scroll mode: allow horizontal pan + keep vertical LazyColumn scrolling natural
+                                            if (abs(panChange.x) > abs(panChange.y) * 0.6f && maxPanX > 0f) {
+                                                offset = Offset(
+                                                    x = (offset.x + panChange.x).coerceIn(-maxPanX, maxPanX),
+                                                    y = offset.y
+                                                )
+                                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                            }
                                         }
                                     }
                                 }
@@ -347,7 +375,7 @@ fun ReaderScreen(
                 val isBestFit = settings.fitMode == FitMode.BEST_FIT
 
                 val basePageWidthPx = if (isDual) (containerWidthPx / 2).coerceAtLeast(240) else containerWidthPx
-                val renderWidthPx = (basePageWidthPx * 1.5f * settledZoomBucket).toInt().coerceIn(480, 3200)
+                val renderWidthPx = (basePageWidthPx * 1.4f * settledZoomBucket).toInt().coerceIn(480, 3200)
 
                 if (readingMode != ReadingMode.REFLOW) {
                     LaunchedEffect(
@@ -363,10 +391,9 @@ fun ReaderScreen(
 
                 when (readingMode) {
                     ReadingMode.PAGED -> {
-                        // Strictly ONE page at a time with Moon+-style 3D leaf page-turn animation & zero overlap
                         HorizontalPager(
                             state = pagerState,
-                            pageSpacing = 12.dp,
+                            pageSpacing = if (pageTurnAnim == PageTurnAnimation.SLIDE) 12.dp else 0.dp,
                             beyondViewportPageCount = 1,
                             userScrollEnabled = scale <= 1.02f,
                             modifier = Modifier
@@ -375,34 +402,63 @@ fun ReaderScreen(
                         ) { rowIndex ->
                             val pageOffset = ((pagerState.currentPage - rowIndex) +
                                 pagerState.currentPageOffsetFraction).coerceIn(-1f, 1f)
+                            val absOffset = abs(pageOffset)
 
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .clipToBounds()
                                     .graphicsLayer {
-                                        // Smooth subtle book-leaf turn animation
-                                        val absOffset = abs(pageOffset)
-                                        val scaleFactor = 1f - (absOffset * 0.06f)
-                                        scaleX = scaleFactor
-                                        scaleY = scaleFactor
-                                        alpha = 1f - (absOffset * 0.35f)
-                                        rotationY = pageOffset * 18f
-                                        cameraDistance = 18f * density.density
-                                        transformOrigin = TransformOrigin(
-                                            pivotFractionX = if (pageOffset >= 0f) 0f else 1f,
-                                            pivotFractionY = 0.5f
-                                        )
-                                    }
-                                    .graphicsLayer {
-                                        scaleX = scale
-                                        scaleY = scale
-                                        translationX = offset.x
-                                        translationY = offset.y
+                                        // Apply chosen page-turn animation + zoom in ONE layer for smooth performance
+                                        when (pageTurnAnim) {
+                                            PageTurnAnimation.CURL -> {
+                                                // Realistic physical paper leaf curve from spine edge
+                                                val bend = pageOffset * 28f
+                                                rotationY = bend
+                                                cameraDistance = 14f * density.density
+                                                transformOrigin = TransformOrigin(
+                                                    pivotFractionX = if (pageOffset >= 0f) 0f else 1f,
+                                                    pivotFractionY = 0.5f
+                                                )
+                                                val leafScale = 1f - (absOffset * 0.08f)
+                                                scaleX = scale * leafScale
+                                                scaleY = scale * (1f - (absOffset * 0.03f))
+                                                alpha = 1f - (absOffset * 0.25f)
+                                                translationX = offset.x
+                                                translationY = offset.y
+                                            }
+                                            PageTurnAnimation.BOOK_3D -> {
+                                                rotationY = pageOffset * 38f
+                                                cameraDistance = 16f * density.density
+                                                transformOrigin = TransformOrigin(
+                                                    pivotFractionX = if (pageOffset >= 0f) 0f else 1f,
+                                                    pivotFractionY = 0.5f
+                                                )
+                                                scaleX = scale * (1f - absOffset * 0.08f)
+                                                scaleY = scale * (1f - absOffset * 0.08f)
+                                                alpha = 1f - (absOffset * 0.4f)
+                                                translationX = offset.x
+                                                translationY = offset.y
+                                            }
+                                            PageTurnAnimation.FADE -> {
+                                                // Keep page centered and crossfade gently like e-ink
+                                                translationX = (size.width * pageOffset) + offset.x
+                                                translationY = offset.y
+                                                alpha = (1f - absOffset * 1.15f).coerceIn(0f, 1f)
+                                                scaleX = scale
+                                                scaleY = scale
+                                            }
+                                            PageTurnAnimation.SLIDE, PageTurnAnimation.NONE -> {
+                                                scaleX = scale
+                                                scaleY = scale
+                                                translationX = offset.x
+                                                translationY = offset.y
+                                            }
+                                        }
                                     }
                                     .statusBarsPadding()
                                     .navigationBarsPadding()
-                                    .padding(horizontal = 4.dp, vertical = 22.dp),
+                                    .padding(horizontal = 4.dp, vertical = 14.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 BookSinglePageContent(
@@ -413,15 +469,41 @@ fun ReaderScreen(
                                     renderWidthPx = renderWidthPx,
                                     colorFilter = recolorColorFilter
                                 )
+
+                                // Dynamic paper spine shadow overlay during Paper Curl turn
+                                if (pageTurnAnim == PageTurnAnimation.CURL && absOffset > 0.01f) {
+                                    val shadowAlpha = (absOffset * 0.55f).coerceIn(0f, 0.55f)
+                                    val brush = if (pageOffset >= 0f) {
+                                        Brush.horizontalGradient(
+                                            colors = listOf(
+                                                Color.Black.copy(alpha = shadowAlpha),
+                                                Color.Black.copy(alpha = shadowAlpha * 0.25f),
+                                                Color.Transparent
+                                            )
+                                        )
+                                    } else {
+                                        Brush.horizontalGradient(
+                                            colors = listOf(
+                                                Color.Transparent,
+                                                Color.Black.copy(alpha = shadowAlpha * 0.25f),
+                                                Color.Black.copy(alpha = shadowAlpha)
+                                            )
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(brush)
+                                    )
+                                }
                             }
                         }
                     }
 
                     ReadingMode.REFLOW -> {
-                        // Moon+-style clean reflowed e-book text reading mode
                         HorizontalPager(
                             state = pagerState,
-                            pageSpacing = 16.dp,
+                            pageSpacing = if (pageTurnAnim == PageTurnAnimation.SLIDE) 12.dp else 0.dp,
                             beyondViewportPageCount = 1,
                             modifier = Modifier
                                 .fillMaxSize()
@@ -429,6 +511,7 @@ fun ReaderScreen(
                         ) { pageIndex ->
                             val pageOffset = ((pagerState.currentPage - pageIndex) +
                                 pagerState.currentPageOffsetFraction).coerceIn(-1f, 1f)
+                            val absOffset = abs(pageOffset)
 
                             ReflowPageView(
                                 pageIndex = pageIndex,
@@ -439,10 +522,18 @@ fun ReaderScreen(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .graphicsLayer {
-                                        val absOffset = abs(pageOffset)
-                                        alpha = 1f - (absOffset * 0.4f)
-                                        rotationY = pageOffset * 12f
-                                        cameraDistance = 16f * density.density
+                                        when (pageTurnAnim) {
+                                            PageTurnAnimation.CURL, PageTurnAnimation.BOOK_3D -> {
+                                                rotationY = pageOffset * 18f
+                                                cameraDistance = 16f * density.density
+                                                alpha = 1f - (absOffset * 0.35f)
+                                            }
+                                            PageTurnAnimation.FADE -> {
+                                                translationX = size.width * pageOffset
+                                                alpha = (1f - absOffset * 1.15f).coerceIn(0f, 1f)
+                                            }
+                                            PageTurnAnimation.SLIDE, PageTurnAnimation.NONE -> Unit
+                                        }
                                     }
                             )
                         }
@@ -492,6 +583,35 @@ fun ReaderScreen(
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = settings.screenDimmer.coerceIn(0f, 0.8f)))
             )
+        }
+
+        // One-tap Reset Zoom pill when zoomed in
+        AnimatedVisibility(
+            visible = scale > 1.05f && !chromeVisible && !uiState.isSearchActive,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .padding(top = 10.dp, end = 12.dp)
+        ) {
+            Surface(
+                color = SkullzColors.SurfaceElevated.copy(alpha = 0.9f),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.clickable {
+                    scale = 1f
+                    offset = Offset.Zero
+                    viewModel.updateZoom(1f)
+                }
+            ) {
+                Text(
+                    text = "${(scale * 100).toInt()}%  ✕",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    color = SkullzColors.TextBright,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
         }
 
         // Top Bar or Search Bar
@@ -567,7 +687,7 @@ fun ReaderScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = if (chromeVisible) 136.dp else if (settings.showStatusBar) 38.dp else 16.dp)
+                .padding(bottom = if (chromeVisible) 138.dp else if (settings.showStatusBar) 36.dp else 16.dp)
         ) {
             Surface(
                 color = SkullzColors.SurfaceElevated.copy(alpha = 0.95f),
@@ -584,7 +704,7 @@ fun ReaderScreen(
             }
         }
 
-        // Thumb-Friendly Bottom HUD
+        // Customizable Thumb-Friendly Bottom HUD
         AnimatedVisibility(
             visible = chromeVisible && uiState.isDocumentOpen && !uiState.isSearchActive,
             enter = fadeIn() + slideInVertically { it },
@@ -647,48 +767,89 @@ fun ReaderScreen(
                         )
                     }
 
+                    val actions = settings.quickActions
+                    val useScroll = actions.size > 5
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(if (useScroll) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
+                        horizontalArrangement = if (useScroll) Arrangement.spacedBy(12.dp) else Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        BottomHudAction(
-                            icon = Icons.Rounded.List,
-                            label = "TOC",
-                            onClick = { showTocSheet = true }
-                        )
-                        BottomHudAction(
-                            icon = Icons.Rounded.BookmarkBorder,
-                            label = "Marks",
-                            onClick = { showBookmarksSheet = true }
-                        )
-                        BottomHudAction(
-                            icon = Icons.Rounded.Contrast,
-                            label = "Theme",
-                            highlighted = settings.recolor,
-                            onClick = { viewModel.toggleRecolor() }
-                        )
-                        BottomHudAction(
-                            icon = when (readingMode) {
-                                ReadingMode.SCROLL -> Icons.Rounded.ViewAgenda
-                                ReadingMode.PAGED -> Icons.AutoMirrored.Rounded.MenuBook
-                                ReadingMode.REFLOW -> Icons.Rounded.Subject
-                            },
-                            label = readingMode.label,
-                            onClick = {
-                                val next = when (readingMode) {
-                                    ReadingMode.SCROLL -> ReadingMode.PAGED
-                                    ReadingMode.PAGED -> ReadingMode.REFLOW
-                                    ReadingMode.REFLOW -> ReadingMode.SCROLL
-                                }
-                                viewModel.setReadingMode(next)
+                        actions.forEach { action ->
+                            when (action) {
+                                QuickAction.TOC -> BottomHudAction(
+                                    icon = Icons.Rounded.List,
+                                    label = "TOC",
+                                    onClick = { showTocSheet = true }
+                                )
+                                QuickAction.MARKS -> BottomHudAction(
+                                    icon = Icons.Rounded.BookmarkBorder,
+                                    label = "Marks",
+                                    onClick = { showBookmarksSheet = true }
+                                )
+                                QuickAction.THEME -> BottomHudAction(
+                                    icon = Icons.Rounded.Contrast,
+                                    label = "Theme",
+                                    highlighted = settings.recolor,
+                                    onClick = { viewModel.toggleRecolor() }
+                                )
+                                QuickAction.MODE -> BottomHudAction(
+                                    icon = when (readingMode) {
+                                        ReadingMode.SCROLL -> Icons.Rounded.ViewAgenda
+                                        ReadingMode.PAGED -> Icons.AutoMirrored.Rounded.MenuBook
+                                        ReadingMode.REFLOW -> Icons.Rounded.Subject
+                                    },
+                                    label = readingMode.label,
+                                    onClick = {
+                                        val next = when (readingMode) {
+                                            ReadingMode.SCROLL -> ReadingMode.PAGED
+                                            ReadingMode.PAGED -> ReadingMode.REFLOW
+                                            ReadingMode.REFLOW -> ReadingMode.SCROLL
+                                        }
+                                        viewModel.setReadingMode(next)
+                                    }
+                                )
+                                QuickAction.COMFORT -> BottomHudAction(
+                                    icon = Icons.Rounded.Tune,
+                                    label = "Comfort",
+                                    onClick = { showReadingSettings = true }
+                                )
+                                QuickAction.SEARCH -> BottomHudAction(
+                                    icon = Icons.Rounded.Search,
+                                    label = "Search",
+                                    onClick = { viewModel.openSearch() }
+                                )
+                                QuickAction.ORIENTATION -> BottomHudAction(
+                                    icon = Icons.Rounded.ScreenRotation,
+                                    label = if (settings.landscapeMode) "Port" else "Land",
+                                    highlighted = settings.landscapeMode,
+                                    onClick = { viewModel.toggleLandscapeMode() }
+                                )
+                                QuickAction.CROP -> BottomHudAction(
+                                    icon = Icons.Rounded.Crop,
+                                    label = "Crop",
+                                    highlighted = settings.autoCropMargins,
+                                    onClick = { viewModel.toggleAutoCropMargins() }
+                                )
+                                QuickAction.DUAL_PAGE -> BottomHudAction(
+                                    icon = Icons.Rounded.ViewColumn,
+                                    label = "2-Up",
+                                    highlighted = settings.dualPage,
+                                    onClick = { viewModel.toggleDualPage() }
+                                )
+                                QuickAction.INFO -> BottomHudAction(
+                                    icon = Icons.Rounded.Info,
+                                    label = "Info",
+                                    onClick = { showInfoDialog = true }
+                                )
+                                QuickAction.OPEN -> BottomHudAction(
+                                    icon = Icons.Rounded.FolderOpen,
+                                    label = "Open",
+                                    onClick = onPickFile
+                                )
                             }
-                        )
-                        BottomHudAction(
-                            icon = Icons.Rounded.Tune,
-                            label = "Comfort",
-                            onClick = { showReadingSettings = true }
-                        )
+                        }
                     }
                 }
             }
@@ -779,6 +940,9 @@ fun ReaderScreen(
         ReadingSettingsSheet(
             settings = settings,
             onSetReadingMode = { viewModel.setReadingMode(it) },
+            onSetPageTurnAnim = { viewModel.setPageTurnAnimation(it) },
+            onToggleQuickAction = { viewModel.toggleQuickAction(it) },
+            onResetQuickActions = { viewModel.resetQuickActions() },
             onSetFitMode = { viewModel.setFitMode(it) },
             onToggleDualPage = { viewModel.toggleDualPage() },
             onToggleAutoCrop = { viewModel.toggleAutoCropMargins() },
@@ -823,7 +987,7 @@ fun ReaderScreen(
 
 @Composable
 private fun BottomHudAction(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     label: String,
     highlighted: Boolean = false,
     onClick: () -> Unit
@@ -849,10 +1013,6 @@ private fun BottomHudAction(
     }
 }
 
-/**
- * Strictly-bounded single-page container for Book (Paged) mode.
- * Never overflows or bleeds into adjacent pages.
- */
 @Composable
 private fun BookSinglePageContent(
     rowIndex: Int,
