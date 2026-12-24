@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -57,7 +58,8 @@ fun ReadingSettingsSheet(
     onToggleTapZones: () -> Unit,
     onToggleVolumeKeys: () -> Unit,
     onToggleStatusBar: () -> Unit,
-    onRotate: () -> Unit,
+    onToggleLandscape: () -> Unit,
+    onReflowFontSizeChange: (Float) -> Unit,
     onDimmerChange: (Float) -> Unit,
     onApplyPreset: (RecolorPreset) -> Unit,
     onToggleRecolor: () -> Unit,
@@ -66,63 +68,56 @@ fun ReadingSettingsSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
+    // Half-height sheet + subtle transparent scrim so the live PDF stays clearly visible above!
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = SkullzColors.Surface,
+        scrimColor = Color.Black.copy(alpha = 0.08f),
+        containerColor = SkullzColors.Surface.copy(alpha = 0.98f),
         contentColor = SkullzColors.TextPrimary
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .fillMaxHeight(0.47f)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
-                .padding(bottom = 28.dp)
+                .padding(bottom = 24.dp)
         ) {
-            Text(
-                text = "READING COMFORT",
-                fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp,
-                letterSpacing = 1.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = SkullzColors.TextBright
-            )
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Quick Theme Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "THEME / RECOLOR",
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 10.sp,
-                    letterSpacing = 1.sp,
-                    color = SkullzColors.TextSubtle
-                )
-                Text(
-                    text = "Custom…",
+                    text = "READING COMFORT",
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.sp,
-                    color = SkullzColors.TextBright,
+                    letterSpacing = 1.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = SkullzColors.TextBright
+                )
+                Text(
+                    text = "Custom Theme…",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    color = SkullzColors.TextMuted,
                     modifier = Modifier.clickable {
                         onDismiss()
                         onOpenCustomRecolor()
                     }
                 )
             }
-            Spacer(modifier = Modifier.height(8.dp))
 
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Quick Theme Row (live preview visible on PDF above!)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Original chip
                 val origSelected = !settings.recolor
                 Surface(
                     color = if (origSelected) SkullzColors.Highlight else SkullzColors.SurfaceElevated,
@@ -136,12 +131,12 @@ fun ReadingSettingsSheet(
                         .clickable { if (settings.recolor) onToggleRecolor() }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(14.dp)
+                                .size(13.dp)
                                 .clip(CircleShape)
                                 .background(Color.White)
                                 .border(1.dp, SkullzColors.Border, CircleShape)
@@ -170,12 +165,12 @@ fun ReadingSettingsSheet(
                             .clickable { onApplyPreset(preset) }
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(14.dp)
+                                    .size(13.dp)
                                     .clip(CircleShape)
                                     .background(bgSwatch)
                                     .border(1.dp, SkullzColors.Border, CircleShape)
@@ -183,7 +178,7 @@ fun ReadingSettingsSheet(
                             Spacer(modifier = Modifier.width(3.dp))
                             Box(
                                 modifier = Modifier
-                                    .size(14.dp)
+                                    .size(13.dp)
                                     .clip(CircleShape)
                                     .background(fgSwatch)
                                     .border(1.dp, SkullzColors.Border, CircleShape)
@@ -200,7 +195,142 @@ fun ReadingSettingsSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // 3-way Reading Mode selector: Scroll | Book | Reflow
+            Text(
+                text = "READING MODE",
+                fontFamily = FontFamily.Monospace,
+                fontSize = 10.sp,
+                letterSpacing = 1.sp,
+                color = SkullzColors.TextSubtle
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ReadingMode.entries.forEach { mode ->
+                    val selected = settings.readingMode == mode
+                    Surface(
+                        color = if (selected) SkullzColors.TextBright else SkullzColors.SurfaceElevated,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, if (selected) SkullzColors.TextBright else SkullzColors.Border),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onSetReadingMode(mode) }
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(vertical = 9.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = mode.label,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (selected) SkullzColors.Background else SkullzColors.TextPrimary
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Portrait / Landscape toggle + Fit Mode row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    color = if (settings.landscapeMode) SkullzColors.Highlight else SkullzColors.SurfaceElevated,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (settings.landscapeMode) SkullzColors.TextBright else SkullzColors.Border
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onToggleLandscape() }
+                ) {
+                    Box(
+                        modifier = Modifier.padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (settings.landscapeMode) "Landscape" else "Portrait",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            color = SkullzColors.TextBright
+                        )
+                    }
+                }
+
+                FitMode.entries.forEach { mode ->
+                    val selected = settings.fitMode == mode
+                    Surface(
+                        color = if (selected) SkullzColors.Highlight else SkullzColors.SurfaceElevated,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, if (selected) SkullzColors.TextBright else SkullzColors.Border),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onSetFitMode(mode) }
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (mode == FitMode.WIDTH) "Fit Width" else "Best Fit",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                color = SkullzColors.TextPrimary
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Reflow Font Size slider (only when Reflow mode is active)
+            if (settings.readingMode == ReadingMode.REFLOW) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "REFLOW FONT SIZE",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp,
+                        letterSpacing = 1.sp,
+                        color = SkullzColors.TextSubtle
+                    )
+                    Text(
+                        text = "${settings.reflowFontSizeSp.toInt()} sp",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        color = SkullzColors.TextMuted
+                    )
+                }
+                Slider(
+                    value = settings.reflowFontSizeSp,
+                    onValueChange = onReflowFontSizeChange,
+                    valueRange = 13f..30f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = SkullzColors.TextBright,
+                        activeTrackColor = SkullzColors.TextBright,
+                        inactiveTrackColor = SkullzColors.Highlight
+                    ),
+                    modifier = Modifier.height(30.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
 
             // Night Brightness Dimmer
             Row(
@@ -230,110 +360,17 @@ fun ReadingSettingsSheet(
                     thumbColor = SkullzColors.TextBright,
                     activeTrackColor = SkullzColors.TextBright,
                     inactiveTrackColor = SkullzColors.Highlight
-                )
+                ),
+                modifier = Modifier.height(30.dp)
             )
 
-            HorizontalDivider(color = SkullzColors.Border, modifier = Modifier.padding(vertical = 8.dp))
-
-            // Reading Mode segmented toggle
-            Text(
-                text = "PAGE LAYOUT",
-                fontFamily = FontFamily.Monospace,
-                fontSize = 10.sp,
-                letterSpacing = 1.sp,
-                color = SkullzColors.TextSubtle
-            )
             Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ReadingMode.entries.forEach { mode ->
-                    val selected = settings.readingMode == mode
-                    Surface(
-                        color = if (selected) SkullzColors.TextBright else SkullzColors.SurfaceElevated,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, if (selected) SkullzColors.TextBright else SkullzColors.Border),
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { onSetReadingMode(mode) }
-                    ) {
-                        Box(
-                            modifier = Modifier.padding(vertical = 10.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = mode.label,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = if (selected) SkullzColors.Background else SkullzColors.TextPrimary
-                            )
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FitMode.entries.forEach { mode ->
-                    val selected = settings.fitMode == mode
-                    Surface(
-                        color = if (selected) SkullzColors.Highlight else SkullzColors.SurfaceElevated,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, if (selected) SkullzColors.TextBright else SkullzColors.Border),
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { onSetFitMode(mode) }
-                    ) {
-                        Box(
-                            modifier = Modifier.padding(vertical = 8.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = mode.label,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
-                                color = SkullzColors.TextPrimary
-                            )
-                        }
-                    }
-                }
-                Surface(
-                    color = SkullzColors.SurfaceElevated,
-                    shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, SkullzColors.Border),
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onRotate() }
-                ) {
-                    Box(
-                        modifier = Modifier.padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "Rotate 90°",
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp,
-                            color = SkullzColors.TextPrimary
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
             HorizontalDivider(color = SkullzColors.Border)
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(4.dp))
 
             SettingToggleRow(
                 title = "Auto-crop white margins",
-                subtitle = "Makes PDF book text noticeably larger on phone",
+                subtitle = "Makes PDF book text larger on phone",
                 checked = settings.autoCropMargins,
                 onCheckedChange = { onToggleAutoCrop() }
             )
@@ -382,7 +419,7 @@ private fun SettingToggleRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onCheckedChange(!checked) }
-            .padding(vertical = 8.dp),
+            .padding(vertical = 7.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {

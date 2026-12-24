@@ -29,7 +29,9 @@ class PreferencesStore(context: Context) {
             screenDimmer = prefs.getFloat(KEY_DIMMER, 0f).coerceIn(0f, 0.8f),
             keepScreenOn = prefs.getBoolean(KEY_KEEP_SCREEN_ON, true),
             tapZonesEnabled = prefs.getBoolean(KEY_TAP_ZONES, true),
-            volumeKeyPageTurn = prefs.getBoolean(KEY_VOLUME_KEYS, true)
+            volumeKeyPageTurn = prefs.getBoolean(KEY_VOLUME_KEYS, true),
+            landscapeMode = prefs.getBoolean(KEY_LANDSCAPE, false),
+            reflowFontSizeSp = prefs.getFloat(KEY_REFLOW_FONT_SIZE, 17f).coerceIn(13f, 30f)
         )
     }
 
@@ -49,6 +51,8 @@ class PreferencesStore(context: Context) {
             .putBoolean(KEY_KEEP_SCREEN_ON, settings.keepScreenOn)
             .putBoolean(KEY_TAP_ZONES, settings.tapZonesEnabled)
             .putBoolean(KEY_VOLUME_KEYS, settings.volumeKeyPageTurn)
+            .putBoolean(KEY_LANDSCAPE, settings.landscapeMode)
+            .putFloat(KEY_REFLOW_FONT_SIZE, settings.reflowFontSizeSp.coerceIn(13f, 30f))
             .apply()
     }
 
@@ -197,6 +201,8 @@ class PreferencesStore(context: Context) {
         private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
         private const val KEY_TAP_ZONES = "tap_zones_enabled"
         private const val KEY_VOLUME_KEYS = "volume_key_page_turn"
+        private const val KEY_LANDSCAPE = "landscape_mode"
+        private const val KEY_REFLOW_FONT_SIZE = "reflow_font_size_sp"
         private const val KEY_RECENTS = "recent_docs"
         private const val KEY_HISTORY_PREFIX = "hist_"
         private const val KEY_BOOKMARKS_PREFIX = "bmark_"

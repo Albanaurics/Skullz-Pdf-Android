@@ -6,8 +6,9 @@ enum class FitMode(val label: String) {
 }
 
 enum class ReadingMode(val label: String) {
-    SCROLL("Continuous Scroll"),
-    PAGED("Paged (Book)")
+    SCROLL("Scroll"),
+    PAGED("Book"),
+    REFLOW("Reflow")
 }
 
 data class RecolorPreset(
@@ -44,7 +45,9 @@ data class ReaderSettings(
     val screenDimmer: Float = 0f, // 0f = normal, up to 0.8f = ultra-dim night reading
     val keepScreenOn: Boolean = true,
     val tapZonesEnabled: Boolean = true,
-    val volumeKeyPageTurn: Boolean = true
+    val volumeKeyPageTurn: Boolean = true,
+    val landscapeMode: Boolean = false,
+    val reflowFontSizeSp: Float = 17f
 )
 
 data class PageSizeInfo(

@@ -53,6 +53,8 @@ class PdfEngine(private val context: Context) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
+    private val textCache = object : LruCache<Int, String>(40) {}
+
     private fun docsCacheDir(): File {
         val dir = File(context.cacheDir, "skullz_docs")
         if (!dir.exists()) dir.mkdirs()
@@ -152,6 +154,7 @@ class PdfEngine(private val context: Context) {
                     pageCount = total
                     pageSizes = sizes
                     bitmapCache.evictAll()
+                    textCache.evictAll()
                 }
 
                 // Return fast basic metadata immediately; full PDFBox metadata loads in background
@@ -498,6 +501,70 @@ class PdfEngine(private val context: Context) {
         matches
     }
 
+    /**
+     * Extracts clean, reflow-friendly paragraph text for a page (Moon+ Reader style).
+     * Rejoins hard PDF line wraps while preserving real paragraph breaks.
+     */
+    suspend fun extractPageText(pageIndex: Int): String = withContext(Dispatchers.IO) {
+        textCache.get(pageIndex)?.let { return@withContext it }
+        val file = currentDocFile ?: return@withContext ""
+        val extracted = try {
+            PDDocument.load(file).use { doc ->
+                if (pageIndex < 0 || pageIndex >= doc.numberOfPages) return@use ""
+                val stripper = PDFTextStripper().apply {
+                    sortByPosition = true
+                    startPage = pageIndex + 1
+                    endPage = pageIndex + 1
+                }
+                val raw = stripper.getText(doc) ?: ""
+                cleanTextForReflow(raw)
+            }
+        } catch (_: Exception) {
+            ""
+        }
+        textCache.put(pageIndex, extracted)
+        extracted
+    }
+
+    private fun cleanTextForReflow(raw: String): String {
+        val lines = raw.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        val paragraphs = mutableListOf<String>()
+        val buf = StringBuilder()
+
+        fun flush() {
+            val s = buf.toString().replace(Regex("\\s+"), " ").trim()
+            if (s.isNotEmpty()) paragraphs.add(s)
+            buf.clear()
+        }
+
+        for (line in lines) {
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) {
+                flush()
+                continue
+            }
+            if (buf.isEmpty()) {
+                buf.append(trimmed)
+            } else if (buf.endsWith("-") && trimmed.firstOrNull()?.isLowerCase() == true) {
+                // De-hyphenate words split across lines in PDFs
+                buf.deleteCharAt(buf.length - 1)
+                buf.append(trimmed)
+            } else {
+                val last = buf.lastOrNull()
+                val looksLikeNewPara = (last == '.' || last == '!' || last == '?' || last == ':') &&
+                    trimmed.length < 40 && trimmed.firstOrNull()?.isUpperCase() == true
+                if (looksLikeNewPara && buf.length > 160) {
+                    flush()
+                    buf.append(trimmed)
+                } else {
+                    buf.append(' ').append(trimmed)
+                }
+            }
+        }
+        flush()
+        return paragraphs.joinToString("\n\n")
+    }
+
     fun evictCache() {
         bitmapCache.evictAll()
     }
@@ -509,6 +576,7 @@ class PdfEngine(private val context: Context) {
     private suspend fun closeInternal() {
         renderMutex.withLock {
             bitmapCache.evictAll()
+            textCache.evictAll()
             try {
                 renderer?.close()
             } catch (_: Exception) {

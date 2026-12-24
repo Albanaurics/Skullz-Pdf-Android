@@ -210,6 +210,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    suspend fun extractPageText(pageIndex: Int): String = engine.extractPageText(pageIndex)
+
     fun prefetchAround(pageIndex: Int, targetWidthPx: Int) {
         val count = _uiState.value.pageCount
         if (count <= 1) return
@@ -315,6 +317,17 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         val nextVal = !_uiState.value.settings.volumeKeyPageTurn
         saveAndUpdateSettings { it.copy(volumeKeyPageTurn = nextVal) }
         showToast(if (nextVal) "Volume key turn ON" else "Volume key turn OFF")
+    }
+
+    fun toggleLandscapeMode() {
+        val nextVal = !_uiState.value.settings.landscapeMode
+        saveAndUpdateSettings { it.copy(landscapeMode = nextVal) }
+        showToast(if (nextVal) "Landscape mode" else "Portrait mode")
+    }
+
+    fun setReflowFontSize(sizeSp: Float) {
+        val clamped = sizeSp.coerceIn(13f, 30f)
+        saveAndUpdateSettings { it.copy(reflowFontSizeSp = clamped) }
     }
 
     fun toggleDualPage() {

@@ -1,6 +1,7 @@
 package com.skullz.pdf
 
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -68,6 +69,14 @@ class MainActivity : ComponentActivity() {
                             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                         } else {
                             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                    }
+
+                    LaunchedEffect(uiState.isDocumentOpen, uiState.settings.landscapeMode) {
+                        requestedOrientation = when {
+                            !uiState.isDocumentOpen -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                            uiState.settings.landscapeMode -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                            else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                         }
                     }
 
