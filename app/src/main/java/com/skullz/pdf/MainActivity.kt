@@ -5,6 +5,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.view.KeyEvent
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -12,6 +14,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -36,7 +39,6 @@ class MainActivity : ComponentActivity() {
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             } catch (_: SecurityException) {
-                // Some providers don't allow persistable permissions; still open via cache copy
             }
             val name = resolveDisplayName(uri)
             viewModel.openDocument(uri, name)
@@ -60,6 +62,15 @@ class MainActivity : ComponentActivity() {
                     color = SkullzColors.Background
                 ) {
                     val uiState by viewModel.uiState.collectAsState()
+
+                    LaunchedEffect(uiState.isDocumentOpen, uiState.settings.keepScreenOn) {
+                        if (uiState.isDocumentOpen && uiState.settings.keepScreenOn) {
+                            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        } else {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                    }
+
                     if (uiState.isDocumentOpen || uiState.isOpening) {
                         ReaderScreen(
                             uiState = uiState,
@@ -85,6 +96,23 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        val state = viewModel.uiState.value
+        if (state.isDocumentOpen && state.settings.volumeKeyPageTurn && !state.isSearchActive) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                    viewModel.requestPageStep(1)
+                    return true
+                }
+                KeyEvent.KEYCODE_VOLUME_UP -> {
+                    viewModel.requestPageStep(-1)
+                    return true
+                }
+            }
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     override fun onNewIntent(intent: Intent) {

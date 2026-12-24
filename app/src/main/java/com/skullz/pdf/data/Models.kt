@@ -5,6 +5,11 @@ enum class FitMode(val label: String) {
     BEST_FIT("Best Fit")
 }
 
+enum class ReadingMode(val label: String) {
+    SCROLL("Continuous Scroll"),
+    PAGED("Paged (Book)")
+}
+
 data class RecolorPreset(
     val id: String,
     val name: String,
@@ -15,9 +20,11 @@ data class RecolorPreset(
     companion object {
         val presets = listOf(
             RecolorPreset("skullz", "Skullz Dark", "#111111", "#E5E5E5", keepHue = false),
+            RecolorPreset("oled", "OLED Black", "#000000", "#CFCFCF", keepHue = false),
+            RecolorPreset("sepia", "Warm Sepia", "#F4ECD8", "#3B3127", keepHue = false),
+            RecolorPreset("night_amber", "Night Amber", "#14110E", "#D9B99B", keepHue = false),
             RecolorPreset("catppuccin", "Catppuccin", "#1E1E2E", "#CDD6F4", keepHue = true),
             RecolorPreset("gruvbox", "Gruvbox", "#1D2021", "#EBDBB2", keepHue = true),
-            RecolorPreset("sepia", "Sepia Paper", "#F4ECD8", "#3B3127", keepHue = false),
             RecolorPreset("midnight", "Midnight", "#0B1020", "#D6E2FF", keepHue = true)
         )
     }
@@ -30,8 +37,14 @@ data class ReaderSettings(
     val recolorKeepHue: Boolean = false,
     val recolorReverseVideo: Boolean = false,
     val fitMode: FitMode = FitMode.WIDTH,
+    val readingMode: ReadingMode = ReadingMode.SCROLL,
     val dualPage: Boolean = false,
-    val showStatusBar: Boolean = true
+    val showStatusBar: Boolean = true,
+    val autoCropMargins: Boolean = false,
+    val screenDimmer: Float = 0f, // 0f = normal, up to 0.8f = ultra-dim night reading
+    val keepScreenOn: Boolean = true,
+    val tapZonesEnabled: Boolean = true,
+    val volumeKeyPageTurn: Boolean = true
 )
 
 data class PageSizeInfo(

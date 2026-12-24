@@ -33,27 +33,25 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Contrast
-import androidx.compose.material.icons.rounded.FitScreen
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.List
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.RotateRight
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -83,17 +81,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.skullz.pdf.data.FitMode
+import com.skullz.pdf.data.ReadingMode
 import com.skullz.pdf.data.parseHexColor
 import com.skullz.pdf.pdf.RecolorProcessor
 import com.skullz.pdf.ui.ReaderUiState
 import com.skullz.pdf.ui.ReaderViewModel
 import com.skullz.pdf.ui.components.BookmarksSheet
 import com.skullz.pdf.ui.components.DocInfoDialog
+import com.skullz.pdf.ui.components.ReadingSettingsSheet
 import com.skullz.pdf.ui.components.RecolorSheet
 import com.skullz.pdf.ui.components.SearchBarOverlay
 import com.skullz.pdf.ui.components.TocSheet
 import com.skullz.pdf.ui.theme.SkullzColors
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
 fun ReaderScreen(
@@ -102,18 +103,36 @@ fun ReaderScreen(
     onPickFile: () -> Unit,
     onCloseDocument: () -> Unit
 ) {
-    var chromeVisible by remember { mutableStateOf(true) }
-    var showOverflowMenu by remember { mutableStateOf(false) }
+    var chromeVisible by remember { mutableStateOf(false) }
     var showTocSheet by remember { mutableStateOf(false) }
     var showBookmarksSheet by remember { mutableStateOf(false) }
     var showRecolorSheet by remember { mutableStateOf(false) }
+    var showReadingSettings by remember { mutableStateOf(false) }
     var showInfoDialog by remember { mutableStateOf(false) }
 
     var scale by remember { mutableFloatStateOf(uiState.zoom.coerceIn(1f, 4f)) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     var settledZoomBucket by remember { mutableFloatStateOf(1f) }
 
-    // Quantize & debounce zoom so pinching stays smooth while settled zoom re-renders crisp vectors
+    // Scrubber drag preview state
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubPage by remember { mutableFloatStateOf(uiState.currentPage.toFloat()) }
+
+    val settings = uiState.settings
+    val isDual = settings.dualPage
+    val isPaged = settings.readingMode == ReadingMode.PAGED
+    val rowCount = remember(uiState.pageCount, isDual) {
+        if (isDual) (uiState.pageCount + 1) / 2 else uiState.pageCount
+    }.coerceAtLeast(1)
+
+    val listState = rememberLazyListState()
+    val pagerState = rememberPagerState(
+        initialPage = (if (isDual) uiState.currentPage / 2 else uiState.currentPage)
+            .coerceIn(0, (rowCount - 1).coerceAtLeast(0)),
+        pageCount = { rowCount }
+    )
+
+    // Debounce zoom bucket so pinching stays silky-smooth while settled zoom re-renders crisp vectors
     LaunchedEffect(scale) {
         val targetBucket = when {
             scale <= 1.15f -> 1.0f
@@ -127,37 +146,55 @@ fun ReaderScreen(
         }
     }
 
-    val settings = uiState.settings
-    val isDual = settings.dualPage
-    val rowCount = remember(uiState.pageCount, isDual) {
-        if (isDual) (uiState.pageCount + 1) / 2 else uiState.pageCount
-    }
-
-    val listState = rememberLazyListState()
-
-    // Track visible page index
-    val firstVisiblePage by remember(isDual, uiState.pageCount) {
+    // Track visible page index across both Scroll & Paged modes
+    val activeRow by remember(isPaged, rowCount) {
         derivedStateOf {
-            val row = listState.firstVisibleItemIndex
-            val page = if (isDual) row * 2 else row
-            page.coerceIn(0, (uiState.pageCount - 1).coerceAtLeast(0))
+            if (isPaged) pagerState.currentPage else listState.firstVisibleItemIndex
         }
     }
-    LaunchedEffect(firstVisiblePage) {
-        viewModel.onVisiblePageChanged(firstVisiblePage)
+    LaunchedEffect(activeRow, isDual, uiState.pageCount) {
+        val page = (if (isDual) activeRow * 2 else activeRow)
+            .coerceIn(0, (uiState.pageCount - 1).coerceAtLeast(0))
+        viewModel.onVisiblePageChanged(page)
+        if (!isScrubbing) scrubPage = page.toFloat()
     }
 
-    // Handle programmatic jumps (restore history, TOC, bookmark, search match)
+    // Handle programmatic jumps (resume history, TOC, bookmark, search, scrubber)
     LaunchedEffect(uiState.jumpRequestNonce) {
         val target = uiState.jumpRequestPage ?: return@LaunchedEffect
-        val row = if (isDual) target / 2 else target
-        if (row in 0 until rowCount) {
+        val row = (if (isDual) target / 2 else target).coerceIn(0, rowCount - 1)
+        if (isPaged) {
+            pagerState.scrollToPage(row)
+        } else {
             listState.scrollToItem(row)
         }
         viewModel.clearJumpRequest()
     }
 
-    // Build GPU ColorFilter for fast standard recolor mode
+    // Handle one-handed tap zones & volume key page steps
+    LaunchedEffect(uiState.pageStepNonce) {
+        val delta = uiState.pageStepDelta
+        if (delta == 0) return@LaunchedEffect
+        val targetRow = (activeRow + delta).coerceIn(0, rowCount - 1)
+        if (isPaged) {
+            pagerState.animateScrollToPage(targetRow)
+        } else {
+            listState.animateScrollToItem(targetRow)
+        }
+        viewModel.clearPageStep()
+    }
+
+    // Sync position when switching between Scroll and Paged modes
+    LaunchedEffect(isPaged) {
+        val row = (if (isDual) uiState.currentPage / 2 else uiState.currentPage)
+            .coerceIn(0, rowCount - 1)
+        if (isPaged) {
+            pagerState.scrollToPage(row)
+        } else {
+            listState.scrollToItem(row)
+        }
+    }
+
     val recolorColorFilter: ColorFilter? = remember(
         settings.recolor,
         settings.recolorKeepHue,
@@ -175,10 +212,24 @@ fun ReaderScreen(
         }
     }
 
+    val readingBgColor = remember(
+        settings.recolor,
+        settings.recolorLightHex,
+        settings.recolorDarkHex,
+        settings.recolorReverseVideo
+    ) {
+        if (settings.recolor) {
+            val hex = if (settings.recolorReverseVideo) settings.recolorDarkHex else settings.recolorLightHex
+            Color(parseHexColor(hex, 0xFF0D0D0D.toInt()))
+        } else {
+            SkullzColors.Background
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(SkullzColors.Background)
+            .background(readingBgColor)
     ) {
         if (uiState.isOpening) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -197,11 +248,19 @@ fun ReaderScreen(
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(Unit) {
+                    .pointerInput(settings.tapZonesEnabled, uiState.isSearchActive, isPaged) {
                         detectTapGestures(
-                            onTap = {
-                                if (!uiState.isSearchActive) {
+                            onTap = { tapOffset ->
+                                if (uiState.isSearchActive) return@detectTapGestures
+                                if (!settings.tapZonesEnabled || chromeVisible) {
                                     chromeVisible = !chromeVisible
+                                    return@detectTapGestures
+                                }
+                                val relX = tapOffset.x / size.width.coerceAtLeast(1)
+                                when {
+                                    relX < 0.28f -> viewModel.requestPageStep(-1)
+                                    relX > 0.72f -> viewModel.requestPageStep(1)
+                                    else -> chromeVisible = true
                                 }
                             },
                             onDoubleTap = {
@@ -210,8 +269,8 @@ fun ReaderScreen(
                                     offset = Offset.Zero
                                     viewModel.updateZoom(1f)
                                 } else {
-                                    scale = 2.1f
-                                    viewModel.updateZoom(2.1f)
+                                    scale = 2.0f
+                                    viewModel.updateZoom(2.0f)
                                 }
                             }
                         )
@@ -243,7 +302,6 @@ fun ReaderScreen(
                                         viewModel.updateZoom(nextScale)
                                         event.changes.forEach { if (it.positionChanged()) it.consume() }
                                     } else if (scale > 1.02f && pointerCount == 1) {
-                                        // Allow horizontal pan when zoomed in while letting vertical list scroll
                                         val maxPanX = (size.width * (scale - 1f)) * 0.5f
                                         if (abs(panChange.x) > abs(panChange.y) * 0.7f && maxPanX > 0f) {
                                             offset = Offset(
@@ -261,81 +319,92 @@ fun ReaderScreen(
                 val density = LocalDensity.current
                 val containerWidthPx = with(density) { maxWidth.toPx().toInt() }.coerceAtLeast(320)
                 val containerHeightDp = maxHeight
-                val isBestFit = settings.fitMode == FitMode.BEST_FIT
+                val isBestFit = settings.fitMode == FitMode.BEST_FIT || isPaged
 
-                // Supersample 1.5x even at 1x zoom so small body text & equations look razor sharp
+                // Supersample 1.5x even at 1x zoom so small book text looks razor sharp
                 val basePageWidthPx = if (isDual) (containerWidthPx / 2).coerceAtLeast(240) else containerWidthPx
                 val renderWidthPx = (basePageWidthPx * 1.5f * settledZoomBucket).toInt().coerceIn(480, 3200)
 
-                // Warm cache for adjacent pages so scrolling feels instant
-                LaunchedEffect(firstVisiblePage, renderWidthPx, uiState.rotationDegrees, settings.recolor) {
-                    viewModel.prefetchAround(firstVisiblePage, renderWidthPx)
+                // Warm cache for adjacent pages
+                LaunchedEffect(
+                    uiState.currentPage,
+                    renderWidthPx,
+                    uiState.rotationDegrees,
+                    settings.recolor,
+                    settings.autoCropMargins
+                ) {
+                    viewModel.prefetchAround(uiState.currentPage, renderWidthPx)
                 }
 
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
-                            translationX = offset.x
-                            translationY = offset.y
-                        },
-                    contentPadding = PaddingValues(
-                        top = if (chromeVisible) 64.dp else 12.dp,
-                        bottom = if (settings.showStatusBar) 44.dp else 12.dp,
-                        start = 8.dp,
-                        end = 8.dp
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    items(count = rowCount, key = { it }) { rowIndex ->
-                        if (isDual) {
-                            val leftPage = rowIndex * 2
-                            val rightPage = leftPage + 1
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                PdfPageTile(
-                                    pageIndex = leftPage,
-                                    uiState = uiState,
-                                    viewModel = viewModel,
-                                    targetWidthPx = renderWidthPx,
-                                    colorFilter = recolorColorFilter,
-                                    bestFitHeightDp = if (isBestFit) (containerHeightDp - 80.dp) else null,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (rightPage < uiState.pageCount) {
-                                    PdfPageTile(
-                                        pageIndex = rightPage,
-                                        uiState = uiState,
-                                        viewModel = viewModel,
-                                        targetWidthPx = renderWidthPx,
-                                        colorFilter = recolorColorFilter,
-                                        bestFitHeightDp = if (isBestFit) (containerHeightDp - 80.dp) else null,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                } else {
-                                    Spacer(modifier = Modifier.weight(1f))
-                                }
-                            }
-                        } else {
-                            PdfPageTile(
-                                pageIndex = rowIndex,
+                val contentModifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = offset.x
+                        translationY = offset.y
+                    }
+
+                if (isPaged) {
+                    HorizontalPager(
+                        state = pagerState,
+                        modifier = contentModifier,
+                        beyondViewportPageCount = 1,
+                        userScrollEnabled = scale <= 1.02f
+                    ) { rowIndex ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 4.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            PageRowContent(
+                                rowIndex = rowIndex,
+                                isDual = isDual,
                                 uiState = uiState,
                                 viewModel = viewModel,
-                                targetWidthPx = renderWidthPx,
+                                renderWidthPx = renderWidthPx,
                                 colorFilter = recolorColorFilter,
-                                bestFitHeightDp = if (isBestFit) (containerHeightDp - 88.dp) else null,
-                                modifier = Modifier.fillMaxWidth()
+                                bestFitHeightDp = containerHeightDp - 44.dp
+                            )
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        modifier = contentModifier,
+                        contentPadding = PaddingValues(
+                            top = if (chromeVisible) 64.dp else 10.dp,
+                            bottom = if (settings.showStatusBar) 36.dp else 12.dp,
+                            start = if (settings.autoCropMargins) 4.dp else 6.dp,
+                            end = if (settings.autoCropMargins) 4.dp else 6.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        items(count = rowCount, key = { it }) { rowIndex ->
+                            PageRowContent(
+                                rowIndex = rowIndex,
+                                isDual = isDual,
+                                uiState = uiState,
+                                viewModel = viewModel,
+                                renderWidthPx = renderWidthPx,
+                                colorFilter = recolorColorFilter,
+                                bestFitHeightDp = if (isBestFit) (containerHeightDp - 64.dp) else null
                             )
                         }
                     }
                 }
             }
+        }
+
+        // In-app night brightness dimmer overlay (renders over pages for late-night reading)
+        if (settings.screenDimmer > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = settings.screenDimmer.coerceIn(0f, 0.8f)))
+            )
         }
 
         // Top Bar or Search Bar
@@ -360,7 +429,7 @@ fun ReaderScreen(
                 )
             } else {
                 Surface(
-                    color = SkullzColors.Surface.copy(alpha = 0.94f),
+                    color = SkullzColors.Surface.copy(alpha = 0.95f),
                     shadowElevation = 4.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -368,7 +437,7 @@ fun ReaderScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .statusBarsPadding()
-                            .height(52.dp)
+                            .height(50.dp)
                             .padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -390,127 +459,13 @@ fun ReaderScreen(
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(onClick = { viewModel.openSearch() }) {
-                            Icon(
-                                imageVector = Icons.Rounded.Search,
-                                contentDescription = "Search",
-                                tint = SkullzColors.TextPrimary
-                            )
+                            Icon(Icons.Rounded.Search, "Search", tint = SkullzColors.TextPrimary)
                         }
-                        IconButton(onClick = { showTocSheet = true }) {
-                            Icon(
-                                imageVector = Icons.Rounded.List,
-                                contentDescription = "Table of Contents",
-                                tint = SkullzColors.TextPrimary
-                            )
+                        IconButton(onClick = { showInfoDialog = true }) {
+                            Icon(Icons.Rounded.Info, "Document Info", tint = SkullzColors.TextPrimary)
                         }
-                        IconButton(onClick = { viewModel.toggleRecolor() }) {
-                            Icon(
-                                imageVector = Icons.Rounded.Contrast,
-                                contentDescription = "Toggle Recolor",
-                                tint = if (settings.recolor) SkullzColors.TextBright else SkullzColors.TextMuted
-                            )
-                        }
-                        Box {
-                            IconButton(onClick = { showOverflowMenu = true }) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MoreVert,
-                                    contentDescription = "More",
-                                    tint = SkullzColors.TextPrimary
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = showOverflowMenu,
-                                onDismissRequest = { showOverflowMenu = false },
-                                modifier = Modifier.background(SkullzColors.SurfaceElevated)
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Bookmarks (${uiState.bookmarks.size})", color = SkullzColors.TextPrimary) },
-                                    leadingIcon = { Icon(Icons.Rounded.BookmarkBorder, null, tint = SkullzColors.TextMuted) },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        showBookmarksSheet = true
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Recolor Settings", color = SkullzColors.TextPrimary) },
-                                    leadingIcon = { Icon(Icons.Rounded.Palette, null, tint = SkullzColors.TextMuted) },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        showRecolorSheet = true
-                                    }
-                                )
-                                HorizontalDivider(color = SkullzColors.Border)
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            if (settings.fitMode == FitMode.WIDTH) "Fit: Best Fit" else "Fit: Width",
-                                            color = SkullzColors.TextPrimary
-                                        )
-                                    },
-                                    leadingIcon = { Icon(Icons.Rounded.FitScreen, null, tint = SkullzColors.TextMuted) },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        val next = if (settings.fitMode == FitMode.WIDTH) FitMode.BEST_FIT else FitMode.WIDTH
-                                        viewModel.setFitMode(next)
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            if (settings.dualPage) "Single-Page View" else "Dual-Page View",
-                                            color = SkullzColors.TextPrimary
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            if (settings.dualPage) Icons.Rounded.ViewAgenda else Icons.AutoMirrored.Rounded.MenuBook,
-                                            null,
-                                            tint = SkullzColors.TextMuted
-                                        )
-                                    },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        viewModel.toggleDualPage()
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Rotate 90°", color = SkullzColors.TextPrimary) },
-                                    leadingIcon = { Icon(Icons.Rounded.RotateRight, null, tint = SkullzColors.TextMuted) },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        viewModel.rotateClockwise()
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            if (settings.showStatusBar) "Hide Status Bar" else "Show Status Bar",
-                                            color = SkullzColors.TextPrimary
-                                        )
-                                    },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        viewModel.toggleStatusBar()
-                                    }
-                                )
-                                HorizontalDivider(color = SkullzColors.Border)
-                                DropdownMenuItem(
-                                    text = { Text("Document Info", color = SkullzColors.TextPrimary) },
-                                    leadingIcon = { Icon(Icons.Rounded.Info, null, tint = SkullzColors.TextMuted) },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        showInfoDialog = true
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Open Another PDF", color = SkullzColors.TextPrimary) },
-                                    leadingIcon = { Icon(Icons.Rounded.FolderOpen, null, tint = SkullzColors.TextMuted) },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        onPickFile()
-                                    }
-                                )
-                            }
+                        IconButton(onClick = onPickFile) {
+                            Icon(Icons.Rounded.FolderOpen, "Open PDF", tint = SkullzColors.TextPrimary)
                         }
                     }
                 }
@@ -525,7 +480,7 @@ fun ReaderScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = if (settings.showStatusBar) 40.dp else 16.dp)
+                .padding(bottom = if (chromeVisible) 136.dp else if (settings.showStatusBar) 38.dp else 16.dp)
         ) {
             Surface(
                 color = SkullzColors.SurfaceElevated.copy(alpha = 0.95f),
@@ -542,22 +497,124 @@ fun ReaderScreen(
             }
         }
 
-        // Minimalist Zathura-style bottom status bar
+        // Moon+-style Ergonomic Thumb-Friendly Bottom HUD (Scrubber + Quick Controls)
         AnimatedVisibility(
-            visible = settings.showStatusBar && uiState.isDocumentOpen,
+            visible = chromeVisible && uiState.isDocumentOpen && !uiState.isSearchActive,
+            enter = fadeIn() + slideInVertically { it },
+            exit = fadeOut() + slideOutVertically { it },
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            Surface(
+                color = SkullzColors.Surface.copy(alpha = 0.97f),
+                shadowElevation = 8.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    val displayPage = if (isScrubbing) scrubPage.roundToInt() else uiState.currentPage
+                    val pct = if (uiState.pageCount > 0) {
+                        (((displayPage + 1).toFloat() / uiState.pageCount.toFloat()) * 100).roundToInt()
+                    } else 0
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Page ${displayPage + 1} / ${uiState.pageCount}",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            color = SkullzColors.TextBright
+                        )
+                        Text(
+                            text = "$pct%  ·  ${(scale * 100).toInt()}%",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            color = SkullzColors.TextMuted
+                        )
+                    }
+
+                    if (uiState.pageCount > 1) {
+                        Slider(
+                            value = if (isScrubbing) scrubPage else uiState.currentPage.toFloat(),
+                            onValueChange = {
+                                isScrubbing = true
+                                scrubPage = it
+                            },
+                            onValueChangeFinished = {
+                                isScrubbing = false
+                                viewModel.jumpToPage(scrubPage.roundToInt())
+                            },
+                            valueRange = 0f..(uiState.pageCount - 1).coerceAtLeast(1).toFloat(),
+                            colors = SliderDefaults.colors(
+                                thumbColor = SkullzColors.TextBright,
+                                activeTrackColor = SkullzColors.TextBright,
+                                inactiveTrackColor = SkullzColors.Highlight
+                            ),
+                            modifier = Modifier.height(30.dp)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        BottomHudAction(
+                            icon = Icons.Rounded.List,
+                            label = "TOC",
+                            onClick = { showTocSheet = true }
+                        )
+                        BottomHudAction(
+                            icon = Icons.Rounded.BookmarkBorder,
+                            label = "Marks",
+                            onClick = { showBookmarksSheet = true }
+                        )
+                        BottomHudAction(
+                            icon = Icons.Rounded.Contrast,
+                            label = "Theme",
+                            highlighted = settings.recolor,
+                            onClick = { viewModel.toggleRecolor() }
+                        )
+                        BottomHudAction(
+                            icon = if (isPaged) Icons.Rounded.ViewAgenda else Icons.AutoMirrored.Rounded.MenuBook,
+                            label = if (isPaged) "Scroll" else "Book",
+                            onClick = {
+                                val next = if (isPaged) ReadingMode.SCROLL else ReadingMode.PAGED
+                                viewModel.setReadingMode(next)
+                            }
+                        )
+                        BottomHudAction(
+                            icon = Icons.Rounded.Tune,
+                            label = "Comfort",
+                            onClick = { showReadingSettings = true }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Minimalist always-on bottom reading bar when HUD is hidden
+        AnimatedVisibility(
+            visible = !chromeVisible && settings.showStatusBar && uiState.isDocumentOpen,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
             Surface(
-                color = SkullzColors.Surface.copy(alpha = 0.96f),
+                color = readingBgColor.copy(alpha = 0.88f),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
-                        .height(28.dp)
+                        .height(24.dp)
                         .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -565,24 +622,25 @@ fun ReaderScreen(
                     Text(
                         text = buildString {
                             append(uiState.metadata?.fileName ?: "")
-                            if (settings.recolor) append("  [recolor]")
-                            if (settings.dualPage) append("  [2-up]")
-                            if (uiState.rotationDegrees != 0) append("  [${uiState.rotationDegrees}°]")
+                            if (settings.autoCropMargins) append(" · crop")
+                            if (isPaged) append(" · book")
                         },
                         fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        color = SkullzColors.TextMuted,
+                        fontSize = 10.sp,
+                        color = SkullzColors.TextSubtle,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    val zoomPct = (scale * 100).toInt()
+                    val pct = if (uiState.pageCount > 0) {
+                        (((uiState.currentPage + 1).toFloat() / uiState.pageCount.toFloat()) * 100).roundToInt()
+                    } else 0
                     Text(
-                        text = "${zoomPct}%  [${uiState.currentPage + 1}/${uiState.pageCount}]",
+                        text = "${uiState.currentPage + 1}/${uiState.pageCount} ($pct%)",
                         fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        color = SkullzColors.TextPrimary
+                        fontSize = 10.sp,
+                        color = SkullzColors.TextMuted
                     )
                 }
             }
@@ -596,6 +654,7 @@ fun ReaderScreen(
             currentPage = uiState.currentPage,
             onSelectPage = { page ->
                 showTocSheet = false
+                chromeVisible = false
                 viewModel.jumpToPage(page)
             },
             onDismiss = { showTocSheet = false }
@@ -610,9 +669,30 @@ fun ReaderScreen(
             onDeleteBookmark = { id -> viewModel.deleteBookmark(id) },
             onSelectPage = { page ->
                 showBookmarksSheet = false
+                chromeVisible = false
                 viewModel.jumpToPage(page)
             },
             onDismiss = { showBookmarksSheet = false }
+        )
+    }
+
+    if (showReadingSettings) {
+        ReadingSettingsSheet(
+            settings = settings,
+            onSetReadingMode = { viewModel.setReadingMode(it) },
+            onSetFitMode = { viewModel.setFitMode(it) },
+            onToggleDualPage = { viewModel.toggleDualPage() },
+            onToggleAutoCrop = { viewModel.toggleAutoCropMargins() },
+            onToggleKeepScreenOn = { viewModel.toggleKeepScreenOn() },
+            onToggleTapZones = { viewModel.toggleTapZones() },
+            onToggleVolumeKeys = { viewModel.toggleVolumeKeyPageTurn() },
+            onToggleStatusBar = { viewModel.toggleStatusBar() },
+            onRotate = { viewModel.rotateClockwise() },
+            onDimmerChange = { viewModel.setScreenDimmer(it) },
+            onApplyPreset = { viewModel.applyRecolorPreset(it) },
+            onToggleRecolor = { viewModel.toggleRecolor() },
+            onOpenCustomRecolor = { showRecolorSheet = true },
+            onDismiss = { showReadingSettings = false }
         )
     }
 
@@ -642,6 +722,87 @@ fun ReaderScreen(
 }
 
 @Composable
+private fun BottomHudAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    highlighted: Boolean = false,
+    onClick: () -> Unit
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.padding(horizontal = 4.dp)
+    ) {
+        IconButton(onClick = onClick, modifier = Modifier.size(36.dp)) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (highlighted) SkullzColors.TextBright else SkullzColors.TextPrimary,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        Text(
+            text = label,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 10.sp,
+            color = if (highlighted) SkullzColors.TextBright else SkullzColors.TextMuted
+        )
+    }
+}
+
+@Composable
+private fun PageRowContent(
+    rowIndex: Int,
+    isDual: Boolean,
+    uiState: ReaderUiState,
+    viewModel: ReaderViewModel,
+    renderWidthPx: Int,
+    colorFilter: ColorFilter?,
+    bestFitHeightDp: androidx.compose.ui.unit.Dp?
+) {
+    if (isDual) {
+        val leftPage = rowIndex * 2
+        val rightPage = leftPage + 1
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            PdfPageTile(
+                pageIndex = leftPage,
+                uiState = uiState,
+                viewModel = viewModel,
+                targetWidthPx = renderWidthPx,
+                colorFilter = colorFilter,
+                bestFitHeightDp = bestFitHeightDp,
+                modifier = Modifier.weight(1f)
+            )
+            if (rightPage < uiState.pageCount) {
+                PdfPageTile(
+                    pageIndex = rightPage,
+                    uiState = uiState,
+                    viewModel = viewModel,
+                    targetWidthPx = renderWidthPx,
+                    colorFilter = colorFilter,
+                    bestFitHeightDp = bestFitHeightDp,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                Spacer(modifier = Modifier.weight(1f))
+            }
+        }
+    } else {
+        PdfPageTile(
+            pageIndex = rowIndex,
+            uiState = uiState,
+            viewModel = viewModel,
+            targetWidthPx = renderWidthPx,
+            colorFilter = colorFilter,
+            bestFitHeightDp = bestFitHeightDp,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+@Composable
 private fun PdfPageTile(
     pageIndex: Int,
     uiState: ReaderUiState,
@@ -654,16 +815,15 @@ private fun PdfPageTile(
     val sizeInfo = uiState.pageSizes.getOrNull(pageIndex)
     val rot = ((uiState.rotationDegrees % 360) + 360) % 360
     val isSwapped = rot == 90 || rot == 270
-    val ratio = if (sizeInfo != null && sizeInfo.height > 0 && sizeInfo.width > 0) {
+    val defaultRatio = if (sizeInfo != null && sizeInfo.height > 0 && sizeInfo.width > 0) {
         val w = if (isSwapped) sizeInfo.height.toFloat() else sizeInfo.width.toFloat()
         val h = if (isSwapped) sizeInfo.width.toFloat() else sizeInfo.height.toFloat()
         (w / h).coerceIn(0.3f, 3.0f)
     } else {
-        0.707f // default A4 aspect ratio
+        0.707f
     }
 
     val settings = uiState.settings
-    // Key only by pageIndex/rotation so zoom & recolor updates never flash a blank page
     var bitmap by remember(pageIndex, rot) { mutableStateOf<Bitmap?>(null) }
 
     LaunchedEffect(
@@ -674,13 +834,20 @@ private fun PdfPageTile(
         settings.recolorKeepHue,
         settings.recolorLightHex,
         settings.recolorDarkHex,
-        settings.recolorReverseVideo
+        settings.recolorReverseVideo,
+        settings.autoCropMargins
     ) {
         val rendered = viewModel.renderPage(pageIndex, targetWidthPx)
         if (rendered != null) {
             bitmap = rendered
         }
     }
+
+    // Refine actual aspect ratio from rendered/cropped bitmap so auto-crop fits tightly
+    val ratio = bitmap?.let { bmp ->
+        if (bmp.height > 0) (bmp.width.toFloat() / bmp.height.toFloat()).coerceIn(0.3f, 3.0f)
+        else defaultRatio
+    } ?: defaultRatio
 
     val hasSearchMatch = uiState.searchMatches.any { it.pageIndex == pageIndex }
     val placeholderColor = if (settings.recolor) SkullzColors.Surface else Color(0xFF1A1A1A)
@@ -694,7 +861,7 @@ private fun PdfPageTile(
     Box(
         modifier = boxModifier
             .background(placeholderColor)
-            .border(0.5.dp, SkullzColors.Border.copy(alpha = 0.45f)),
+            .border(0.5.dp, SkullzColors.Border.copy(alpha = 0.35f)),
         contentAlignment = Alignment.Center
     ) {
         val bmp = bitmap

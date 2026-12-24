@@ -13,6 +13,8 @@ class PreferencesStore(context: Context) {
     fun loadSettings(): ReaderSettings {
         val fitName = prefs.getString(KEY_FIT_MODE, FitMode.WIDTH.name) ?: FitMode.WIDTH.name
         val fitMode = FitMode.entries.find { it.name == fitName } ?: FitMode.WIDTH
+        val modeName = prefs.getString(KEY_READING_MODE, ReadingMode.SCROLL.name) ?: ReadingMode.SCROLL.name
+        val readingMode = ReadingMode.entries.find { it.name == modeName } ?: ReadingMode.SCROLL
         return ReaderSettings(
             recolor = prefs.getBoolean(KEY_RECOLOR, false),
             recolorLightHex = prefs.getString(KEY_RECOLOR_LIGHT, "#111111") ?: "#111111",
@@ -20,8 +22,14 @@ class PreferencesStore(context: Context) {
             recolorKeepHue = prefs.getBoolean(KEY_RECOLOR_KEEP_HUE, false),
             recolorReverseVideo = prefs.getBoolean(KEY_RECOLOR_REVERSE_VIDEO, false),
             fitMode = fitMode,
+            readingMode = readingMode,
             dualPage = prefs.getBoolean(KEY_DUAL_PAGE, false),
-            showStatusBar = prefs.getBoolean(KEY_SHOW_STATUS_BAR, true)
+            showStatusBar = prefs.getBoolean(KEY_SHOW_STATUS_BAR, true),
+            autoCropMargins = prefs.getBoolean(KEY_AUTO_CROP, false),
+            screenDimmer = prefs.getFloat(KEY_DIMMER, 0f).coerceIn(0f, 0.8f),
+            keepScreenOn = prefs.getBoolean(KEY_KEEP_SCREEN_ON, true),
+            tapZonesEnabled = prefs.getBoolean(KEY_TAP_ZONES, true),
+            volumeKeyPageTurn = prefs.getBoolean(KEY_VOLUME_KEYS, true)
         )
     }
 
@@ -33,8 +41,14 @@ class PreferencesStore(context: Context) {
             .putBoolean(KEY_RECOLOR_KEEP_HUE, settings.recolorKeepHue)
             .putBoolean(KEY_RECOLOR_REVERSE_VIDEO, settings.recolorReverseVideo)
             .putString(KEY_FIT_MODE, settings.fitMode.name)
+            .putString(KEY_READING_MODE, settings.readingMode.name)
             .putBoolean(KEY_DUAL_PAGE, settings.dualPage)
             .putBoolean(KEY_SHOW_STATUS_BAR, settings.showStatusBar)
+            .putBoolean(KEY_AUTO_CROP, settings.autoCropMargins)
+            .putFloat(KEY_DIMMER, settings.screenDimmer.coerceIn(0f, 0.8f))
+            .putBoolean(KEY_KEEP_SCREEN_ON, settings.keepScreenOn)
+            .putBoolean(KEY_TAP_ZONES, settings.tapZonesEnabled)
+            .putBoolean(KEY_VOLUME_KEYS, settings.volumeKeyPageTurn)
             .apply()
     }
 
@@ -175,8 +189,14 @@ class PreferencesStore(context: Context) {
         private const val KEY_RECOLOR_KEEP_HUE = "recolor_keep_hue"
         private const val KEY_RECOLOR_REVERSE_VIDEO = "recolor_reverse_video"
         private const val KEY_FIT_MODE = "fit_mode"
+        private const val KEY_READING_MODE = "reading_mode"
         private const val KEY_DUAL_PAGE = "dual_page"
         private const val KEY_SHOW_STATUS_BAR = "show_status_bar"
+        private const val KEY_AUTO_CROP = "auto_crop_margins"
+        private const val KEY_DIMMER = "screen_dimmer"
+        private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
+        private const val KEY_TAP_ZONES = "tap_zones_enabled"
+        private const val KEY_VOLUME_KEYS = "volume_key_page_turn"
         private const val KEY_RECENTS = "recent_docs"
         private const val KEY_HISTORY_PREFIX = "hist_"
         private const val KEY_BOOKMARKS_PREFIX = "bmark_"

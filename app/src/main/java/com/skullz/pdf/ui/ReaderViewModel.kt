@@ -12,6 +12,7 @@ import com.skullz.pdf.data.FitMode
 import com.skullz.pdf.data.PageSizeInfo
 import com.skullz.pdf.data.PreferencesStore
 import com.skullz.pdf.data.ReaderSettings
+import com.skullz.pdf.data.ReadingMode
 import com.skullz.pdf.data.RecentDocument
 import com.skullz.pdf.data.RecolorPreset
 import com.skullz.pdf.data.SearchMatch
@@ -50,7 +51,9 @@ data class ReaderUiState(
     val errorMessage: String? = null,
     val toastMessage: String? = null,
     val jumpRequestPage: Int? = null,
-    val jumpRequestNonce: Long = 0L
+    val jumpRequestNonce: Long = 0L,
+    val pageStepDelta: Int = 0,
+    val pageStepNonce: Long = 0L
 )
 
 class ReaderViewModel(application: Application) : AndroidViewModel(application) {
@@ -69,10 +72,13 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     private var searchJob: Job? = null
     private var toastJob: Job? = null
     private var prefetchJob: Job? = null
+    private var backgroundLoadJob: Job? = null
 
     fun openDocument(uri: Uri, displayName: String) {
         persistCurrentPosition()
         searchJob?.cancel()
+        prefetchJob?.cancel()
+        backgroundLoadJob?.cancel()
 
         val uriStr = uri.toString()
         _uiState.update {
@@ -90,10 +96,10 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
         viewModelScope.launch {
             val result = engine.open(uri, displayName)
-            result.onSuccess { meta ->
+            result.onSuccess { basicMeta ->
                 val history = store.loadHistory(uriStr)
                 val bookmarks = store.loadBookmarks(uriStr)
-                val restoredPage = history.pageIndex.coerceIn(0, (meta.pageCount - 1).coerceAtLeast(0))
+                val restoredPage = history.pageIndex.coerceIn(0, (basicMeta.pageCount - 1).coerceAtLeast(0))
                 val updatedSettings = _uiState.value.settings.let { s ->
                     if (history.recolor != null) s.copy(recolor = history.recolor) else s
                 }
@@ -101,21 +107,22 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 store.upsertRecentDocument(
                     RecentDocument(
                         uriString = uriStr,
-                        displayName = meta.fileName,
+                        displayName = basicMeta.fileName,
                         lastPage = restoredPage,
-                        totalPages = meta.pageCount,
+                        totalPages = basicMeta.pageCount,
                         lastOpenedAt = System.currentTimeMillis(),
-                        fileSizeBytes = meta.fileSizeBytes
+                        fileSizeBytes = basicMeta.fileSizeBytes
                     )
                 )
 
+                // Open the reader immediately — page 1 renders without waiting for PDFBox!
                 _uiState.update {
                     it.copy(
                         isDocumentOpen = true,
                         isOpening = false,
                         currentUriString = uriStr,
-                        metadata = meta,
-                        pageCount = meta.pageCount,
+                        metadata = basicMeta,
+                        pageCount = basicMeta.pageCount,
                         pageSizes = engine.pageSizes,
                         currentPage = restoredPage,
                         rotationDegrees = history.rotationDegrees,
@@ -133,9 +140,16 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     showToast("Resumed page ${restoredPage + 1}")
                 }
 
-                val toc = engine.loadTableOfContents()
-                _uiState.update {
-                    it.copy(tocEntries = toc, isTocLoading = false)
+                // Load full PDFBox metadata & TOC asynchronously in background
+                backgroundLoadJob = launch {
+                    val fullMeta = engine.loadFullMetadata(displayName)
+                    if (fullMeta != null && _uiState.value.currentUriString == uriStr) {
+                        _uiState.update { it.copy(metadata = fullMeta) }
+                    }
+                    val toc = engine.loadTableOfContents()
+                    if (_uiState.value.currentUriString == uriStr) {
+                        _uiState.update { it.copy(tocEntries = toc, isTocLoading = false) }
+                    }
                 }
             }.onFailure { err ->
                 _uiState.update {
@@ -152,6 +166,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     fun closeDocument() {
         persistCurrentPosition()
         searchJob?.cancel()
+        prefetchJob?.cancel()
+        backgroundLoadJob?.cancel()
         viewModelScope.launch {
             engine.close()
         }
@@ -189,7 +205,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             recolorActive = s.recolor,
             lightColor = light,
             darkColor = dark,
-            reverseVideo = s.recolorReverseVideo
+            reverseVideo = s.recolorReverseVideo,
+            autoCropMargins = s.autoCropMargins
         )
     }
 
@@ -226,6 +243,19 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun requestPageStep(delta: Int) {
+        _uiState.update {
+            it.copy(
+                pageStepDelta = delta,
+                pageStepNonce = System.nanoTime()
+            )
+        }
+    }
+
+    fun clearPageStep() {
+        _uiState.update { it.copy(pageStepDelta = 0) }
+    }
+
     fun clearJumpRequest() {
         _uiState.update { it.copy(jumpRequestPage = null) }
     }
@@ -241,31 +271,66 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         showToast("Rotation ${next}°")
     }
 
-    fun setFitMode(mode: FitMode) {
-        val next = _uiState.value.settings.copy(fitMode = mode)
+    private fun saveAndUpdateSettings(transform: (ReaderSettings) -> ReaderSettings) {
+        val next = transform(_uiState.value.settings)
         store.saveSettings(next)
-        _uiState.update { it.copy(settings = next, zoom = 1f) }
+        _uiState.update { it.copy(settings = next) }
+    }
+
+    fun setFitMode(mode: FitMode) {
+        saveAndUpdateSettings { it.copy(fitMode = mode) }
+        _uiState.update { it.copy(zoom = 1f) }
         showToast(mode.label)
     }
 
+    fun setReadingMode(mode: ReadingMode) {
+        saveAndUpdateSettings { it.copy(readingMode = mode) }
+        showToast(mode.label)
+    }
+
+    fun toggleAutoCropMargins() {
+        val nextVal = !_uiState.value.settings.autoCropMargins
+        saveAndUpdateSettings { it.copy(autoCropMargins = nextVal) }
+        showToast(if (nextVal) "Auto-crop margins ON" else "Auto-crop margins OFF")
+    }
+
+    fun setScreenDimmer(value: Float) {
+        val clamped = value.coerceIn(0f, 0.8f)
+        saveAndUpdateSettings { it.copy(screenDimmer = clamped) }
+    }
+
+    fun toggleKeepScreenOn() {
+        val nextVal = !_uiState.value.settings.keepScreenOn
+        saveAndUpdateSettings { it.copy(keepScreenOn = nextVal) }
+        showToast(if (nextVal) "Keep screen on: ON" else "Keep screen on: OFF")
+    }
+
+    fun toggleTapZones() {
+        val nextVal = !_uiState.value.settings.tapZonesEnabled
+        saveAndUpdateSettings { it.copy(tapZonesEnabled = nextVal) }
+        showToast(if (nextVal) "Tap zones ON" else "Tap zones OFF")
+    }
+
+    fun toggleVolumeKeyPageTurn() {
+        val nextVal = !_uiState.value.settings.volumeKeyPageTurn
+        saveAndUpdateSettings { it.copy(volumeKeyPageTurn = nextVal) }
+        showToast(if (nextVal) "Volume key turn ON" else "Volume key turn OFF")
+    }
+
     fun toggleDualPage() {
-        val next = _uiState.value.settings.copy(dualPage = !_uiState.value.settings.dualPage)
-        store.saveSettings(next)
-        _uiState.update { it.copy(settings = next) }
-        showToast(if (next.dualPage) "Dual-page ON" else "Dual-page OFF")
+        val nextVal = !_uiState.value.settings.dualPage
+        saveAndUpdateSettings { it.copy(dualPage = nextVal) }
+        showToast(if (nextVal) "Dual-page ON" else "Dual-page OFF")
     }
 
     fun toggleStatusBar() {
-        val next = _uiState.value.settings.copy(showStatusBar = !_uiState.value.settings.showStatusBar)
-        store.saveSettings(next)
-        _uiState.update { it.copy(settings = next) }
+        saveAndUpdateSettings { it.copy(showStatusBar = !it.showStatusBar) }
     }
 
     fun toggleRecolor() {
-        val next = _uiState.value.settings.copy(recolor = !_uiState.value.settings.recolor)
-        store.saveSettings(next)
-        _uiState.update { it.copy(settings = next) }
-        showToast(if (next.recolor) "Recolor ON" else "Recolor OFF")
+        val nextVal = !_uiState.value.settings.recolor
+        saveAndUpdateSettings { it.copy(recolor = nextVal) }
+        showToast(if (nextVal) "Recolor ON" else "Recolor OFF")
     }
 
     fun updateRecolorSettings(
@@ -275,15 +340,15 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         keepHue: Boolean = _uiState.value.settings.recolorKeepHue,
         reverseVideo: Boolean = _uiState.value.settings.recolorReverseVideo
     ) {
-        val next = _uiState.value.settings.copy(
-            recolor = enabled,
-            recolorLightHex = lightHex,
-            recolorDarkHex = darkHex,
-            recolorKeepHue = keepHue,
-            recolorReverseVideo = reverseVideo
-        )
-        store.saveSettings(next)
-        _uiState.update { it.copy(settings = next) }
+        saveAndUpdateSettings {
+            it.copy(
+                recolor = enabled,
+                recolorLightHex = lightHex,
+                recolorDarkHex = darkHex,
+                recolorKeepHue = keepHue,
+                recolorReverseVideo = reverseVideo
+            )
+        }
     }
 
     fun applyRecolorPreset(preset: RecolorPreset) {
@@ -446,7 +511,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         toastJob?.cancel()
         _uiState.update { it.copy(toastMessage = message) }
         toastJob = viewModelScope.launch {
-            kotlinx.coroutines.delay(1600)
+            kotlinx.coroutines.delay(1500)
             _uiState.update { it.copy(toastMessage = null) }
         }
     }

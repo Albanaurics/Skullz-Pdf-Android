@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
 import android.util.LruCache
 import com.skullz.pdf.data.DocMetadata
 import com.skullz.pdf.data.PageSizeInfo
@@ -25,16 +26,18 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Thread-safe PDF engine combining:
- * - Android native PdfRenderer for fast, crisp bitmap rendering
- * - pdfbox-android for Table of Contents (outline), metadata, and smart-case search on API 26+
+ * Fast, thread-safe PDF engine combining:
+ * - Cached random-access PDF files (instant re-open for books)
+ * - Fast sampled page-size discovery (opens 500+ page books in milliseconds)
+ * - Android native PdfRenderer for crisp bitmap rendering + optional white-margin auto-crop
+ * - Background pdfbox-android loading for metadata, TOC, and smart-case search
  */
 class PdfEngine(private val context: Context) {
 
     private val renderMutex = Mutex()
     private var renderer: PdfRenderer? = null
     private var pfd: ParcelFileDescriptor? = null
-    private var localTempFile: File? = null
+    private var currentDocFile: File? = null
     private var currentFileSize: Long = 0L
 
     var pageCount: Int = 0
@@ -50,46 +53,120 @@ class PdfEngine(private val context: Context) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
+    private fun docsCacheDir(): File {
+        val dir = File(context.cacheDir, "skullz_docs")
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    private fun resolveSourceSize(uri: Uri): Long {
+        return try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                        if (idx >= 0 && !cursor.isNull(idx)) cursor.getLong(idx) else -1L
+                    } else -1L
+                } ?: -1L
+        } catch (_: Exception) {
+            -1L
+        }
+    }
+
+    private fun pruneOldCachedDocs(keepFile: File) {
+        try {
+            val files = docsCacheDir().listFiles()?.sortedByDescending { it.lastModified() } ?: return
+            var count = 0
+            for (f in files) {
+                if (f.absolutePath == keepFile.absolutePath) continue
+                count++
+                if (count > 5) f.delete()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Opens the PDF as fast as possible so page 1 renders immediately.
+     * Metadata and TOC are loaded asynchronously afterwards.
+     */
     suspend fun open(uri: Uri, displayName: String): Result<DocMetadata> =
         withContext(Dispatchers.IO) {
             runCatching {
                 closeInternal()
 
-                // Copy to a private temp file so PdfRenderer & PDFBox both have random-access File
-                // even for one-time content:// URIs from chat/mail apps.
-                val tempFile = File.createTempFile("skullz_doc_", ".pdf", context.cacheDir)
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    FileOutputStream(tempFile).use { output ->
-                        input.copyTo(output, bufferSize = 32 * 1024)
-                    }
-                } ?: throw IllegalStateException("Could not open PDF stream.")
+                val hash = uri.toString().hashCode().toUInt().toString(16)
+                val cachedFile = File(docsCacheDir(), "doc_$hash.pdf")
+                val expectedSize = resolveSourceSize(uri)
 
-                val fd = ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                val reuseCached = cachedFile.exists() && cachedFile.length() > 0L &&
+                    (expectedSize <= 0L || cachedFile.length() == expectedSize)
+
+                if (!reuseCached) {
+                    val tempPart = File(docsCacheDir(), "doc_$hash.tmp")
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(tempPart).use { output ->
+                            input.copyTo(output, bufferSize = 64 * 1024)
+                        }
+                    } ?: throw IllegalStateException("Could not open PDF stream.")
+                    if (cachedFile.exists()) cachedFile.delete()
+                    tempPart.renameTo(cachedFile)
+                }
+                cachedFile.setLastModified(System.currentTimeMillis())
+                pruneOldCachedDocs(cachedFile)
+
+                val fd = ParcelFileDescriptor.open(cachedFile, ParcelFileDescriptor.MODE_READ_ONLY)
                 val pdfRenderer = PdfRenderer(fd)
-                val sizes = ArrayList<PageSizeInfo>(pdfRenderer.pageCount)
+                val total = pdfRenderer.pageCount
 
-                for (i in 0 until pdfRenderer.pageCount) {
-                    pdfRenderer.openPage(i).use { page ->
-                        sizes.add(PageSizeInfo(page.width.coerceAtLeast(1), page.height.coerceAtLeast(1)))
+                // Fast page-size sampling: instant even on 800-page textbooks
+                val sizes = MutableList(total) { PageSizeInfo(595, 842) }
+                if (total <= 40) {
+                    for (i in 0 until total) {
+                        pdfRenderer.openPage(i).use { page ->
+                            sizes[i] = PageSizeInfo(page.width.coerceAtLeast(1), page.height.coerceAtLeast(1))
+                        }
+                    }
+                } else {
+                    val sampleIndices = (0 until minOf(8, total)).toMutableList()
+                    if (total - 1 !in sampleIndices) sampleIndices.add(total - 1)
+                    val sampled = mutableListOf<PageSizeInfo>()
+                    for (i in sampleIndices) {
+                        pdfRenderer.openPage(i).use { page ->
+                            val info = PageSizeInfo(page.width.coerceAtLeast(1), page.height.coerceAtLeast(1))
+                            sizes[i] = info
+                            sampled.add(info)
+                        }
+                    }
+                    val fallback = sampled.firstOrNull() ?: PageSizeInfo(595, 842)
+                    for (i in 0 until total) {
+                        if (i !in sampleIndices) sizes[i] = fallback
                     }
                 }
 
                 renderMutex.withLock {
-                    localTempFile = tempFile
-                    currentFileSize = tempFile.length()
+                    currentDocFile = cachedFile
+                    currentFileSize = cachedFile.length()
                     pfd = fd
                     renderer = pdfRenderer
-                    pageCount = pdfRenderer.pageCount
+                    pageCount = total
                     pageSizes = sizes
                     bitmapCache.evictAll()
                 }
 
-                extractMetadata(tempFile, displayName, pdfRenderer.pageCount)
+                // Return fast basic metadata immediately; full PDFBox metadata loads in background
+                DocMetadata(
+                    fileName = displayName,
+                    fileSizeBytes = cachedFile.length(),
+                    pageCount = total
+                )
             }
         }
 
-    private fun extractMetadata(file: File, displayName: String, count: Int): DocMetadata {
-        return try {
+    suspend fun loadFullMetadata(displayName: String): DocMetadata? = withContext(Dispatchers.IO) {
+        val file = currentDocFile ?: return@withContext null
+        val count = pageCount
+        try {
             PDDocument.load(file).use { doc ->
                 val info = doc.documentInformation
                 DocMetadata(
@@ -106,11 +183,7 @@ class PdfEngine(private val context: Context) {
                 )
             }
         } catch (_: Exception) {
-            DocMetadata(
-                fileName = displayName,
-                fileSizeBytes = file.length(),
-                pageCount = count
-            )
+            null
         }
     }
 
@@ -122,21 +195,22 @@ class PdfEngine(private val context: Context) {
         recolorActive: Boolean = false,
         lightColor: Int = Color.WHITE,
         darkColor: Int = Color.BLACK,
-        reverseVideo: Boolean = false
+        reverseVideo: Boolean = false,
+        autoCropMargins: Boolean = false
     ): Bitmap? = withContext(Dispatchers.Default) {
         val safeWidth = targetWidthPx.coerceIn(240, 3600)
         val normRot = ((rotationDegrees % 360) + 360) % 360
+        val baseKey = "p${pageIndex}_w${safeWidth}_r${normRot}"
+        val cropSuffix = if (autoCropMargins) "_crop" else ""
         val cacheKey = if (recolorActive && recolorKeepHue) {
-            "p${pageIndex}_w${safeWidth}_r${normRot}_kh_${lightColor}_${darkColor}_${reverseVideo}"
+            "${baseKey}${cropSuffix}_kh_${lightColor}_${darkColor}_${reverseVideo}"
         } else {
-            "p${pageIndex}_w${safeWidth}_r${normRot}"
+            "${baseKey}${cropSuffix}"
         }
 
         bitmapCache.get(cacheKey)?.let { return@withContext it }
 
-        val baseKey = "p${pageIndex}_w${safeWidth}_r${normRot}"
         var baseBitmap = bitmapCache.get(baseKey)
-
         if (baseBitmap == null) {
             baseBitmap = renderMutex.withLock {
                 val r = renderer ?: return@withLock null
@@ -150,7 +224,6 @@ class PdfEngine(private val context: Context) {
                     var bmpW = safeWidth
                     var bmpH = (srcH * scale).toInt().coerceAtLeast(1)
 
-                    // Guard against huge aspect ratios or OOM on scanned posters (max ~48 MB ARGB_8888)
                     val maxHeight = 5120
                     if (bmpH > maxHeight) {
                         val clamp = maxHeight.toFloat() / bmpH.toFloat()
@@ -204,22 +277,136 @@ class PdfEngine(private val context: Context) {
             bitmapCache.put(baseKey, baseBitmap)
         }
 
+        var working = baseBitmap
+        if (autoCropMargins) {
+            working = cropWhiteMargins(working)
+        }
+
         if (recolorActive && recolorKeepHue) {
-            val recolored = RecolorProcessor.applyKeepHue(
-                source = baseBitmap,
+            working = RecolorProcessor.applyKeepHue(
+                source = working,
                 lightColor = lightColor,
                 darkColor = darkColor,
                 reverseVideo = reverseVideo
             )
-            bitmapCache.put(cacheKey, recolored)
-            return@withContext recolored
         }
 
-        baseBitmap
+        if (working !== baseBitmap) {
+            bitmapCache.put(cacheKey, working)
+        }
+        working
+    }
+
+    /**
+     * Fast outer white-margin detection (Moon+ Reader style) so body text fills
+     * the phone width cleanly without needing manual zoom.
+     */
+    private fun cropWhiteMargins(src: Bitmap): Bitmap {
+        val w = src.width
+        val h = src.height
+        if (w < 100 || h < 100) return src
+
+        val strideX = (w / 120).coerceAtLeast(1)
+        val strideY = (h / 160).coerceAtLeast(1)
+        val whiteThresh = 246
+
+        fun isInk(pixel: Int): Boolean {
+            val r = (pixel ushr 16) and 0xFF
+            val g = (pixel ushr 8) and 0xFF
+            val b = pixel and 0xFF
+            return r < whiteThresh || g < whiteThresh || b < whiteThresh
+        }
+
+        var top = 0
+        var bottom = h - 1
+        var left = 0
+        var right = w - 1
+
+        // Scan top
+        run {
+            var y = 0
+            while (y < h / 3) {
+                var x = 0
+                while (x < w) {
+                    if (isInk(src.getPixel(x, y))) {
+                        top = y
+                        return@run
+                    }
+                    x += strideX
+                }
+                y += strideY
+            }
+        }
+        // Scan bottom
+        run {
+            var y = h - 1
+            while (y > (h * 2) / 3) {
+                var x = 0
+                while (x < w) {
+                    if (isInk(src.getPixel(x, y))) {
+                        bottom = y
+                        return@run
+                    }
+                    x += strideX
+                }
+                y -= strideY
+            }
+        }
+        // Scan left
+        run {
+            var x = 0
+            while (x < w / 3) {
+                var y = top
+                while (y <= bottom) {
+                    if (isInk(src.getPixel(x, y))) {
+                        left = x
+                        return@run
+                    }
+                    y += strideY
+                }
+                x += strideX
+            }
+        }
+        // Scan right
+        run {
+            var x = w - 1
+            while (x > (w * 2) / 3) {
+                var y = top
+                while (y <= bottom) {
+                    if (isInk(src.getPixel(x, y))) {
+                        right = x
+                        return@run
+                    }
+                    y += strideY
+                }
+                x -= strideX
+            }
+        }
+
+        // Keep a comfortable subtle breathing margin (~2% of page width)
+        val padX = (w * 0.022f).toInt()
+        val padY = (h * 0.018f).toInt()
+        val cLeft = (left - padX).coerceAtLeast(0)
+        val cTop = (top - padY).coerceAtLeast(0)
+        val cRight = (right + padX).coerceAtMost(w - 1)
+        val cBottom = (bottom + padY).coerceAtMost(h - 1)
+
+        val cropW = cRight - cLeft
+        val cropH = cBottom - cTop
+
+        // Skip crop if savings are negligible or if page looks mostly blank/degenerate
+        if (cropW < w * 0.45f || cropH < h * 0.35f) return src
+        if (cropW > w * 0.96f && cropH > h * 0.96f) return src
+
+        return try {
+            Bitmap.createBitmap(src, cLeft, cTop, cropW, cropH)
+        } catch (_: Exception) {
+            src
+        }
     }
 
     suspend fun loadTableOfContents(): List<TocEntry> = withContext(Dispatchers.IO) {
-        val file = localTempFile ?: return@withContext emptyList()
+        val file = currentDocFile ?: return@withContext emptyList()
         try {
             PDDocument.load(file).use { doc ->
                 val outline = doc.documentCatalog?.documentOutline ?: return@withContext emptyList()
@@ -260,17 +447,13 @@ class PdfEngine(private val context: Context) {
         }
     }
 
-    /**
-     * Smart-case full-document search (matches desktop Skullz PDF:
-     * case-insensitive if query is all lowercase, case-sensitive otherwise).
-     */
     suspend fun search(
         query: String,
         onProgress: (Int, Int) -> Unit = { _, _ -> }
     ): List<SearchMatch> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return@withContext emptyList()
-        val file = localTempFile ?: return@withContext emptyList()
+        val file = currentDocFile ?: return@withContext emptyList()
 
         val ignoreCase = trimmed == trimmed.lowercase()
         val matches = mutableListOf<SearchMatch>()
@@ -310,7 +493,6 @@ class PdfEngine(private val context: Context) {
                 }
             }
         } catch (_: Exception) {
-            // Return whatever was collected before error/cancellation
         }
 
         matches
@@ -337,11 +519,8 @@ class PdfEngine(private val context: Context) {
             } catch (_: Exception) {
             }
             pfd = null
-            try {
-                localTempFile?.delete()
-            } catch (_: Exception) {
-            }
-            localTempFile = null
+            // Note: keep cached file in docsCacheDir for instant re-open!
+            currentDocFile = null
             pageCount = 0
             pageSizes = emptyList()
             currentFileSize = 0L
