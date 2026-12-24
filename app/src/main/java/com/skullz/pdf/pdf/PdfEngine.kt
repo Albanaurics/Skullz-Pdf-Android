@@ -43,8 +43,8 @@ class PdfEngine(private val context: Context) {
     var pageSizes: List<PageSizeInfo> = emptyList()
         private set
 
-    private val cacheBytes = (Runtime.getRuntime().maxMemory() / 8L).toInt()
-        .coerceIn(16 * 1024 * 1024, 64 * 1024 * 1024)
+    private val cacheBytes = (Runtime.getRuntime().maxMemory() / 6L).toInt()
+        .coerceIn(32 * 1024 * 1024, 128 * 1024 * 1024)
 
     private val bitmapCache = object : LruCache<String, Bitmap>(cacheBytes) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
@@ -124,7 +124,7 @@ class PdfEngine(private val context: Context) {
         darkColor: Int = Color.BLACK,
         reverseVideo: Boolean = false
     ): Bitmap? = withContext(Dispatchers.Default) {
-        val safeWidth = targetWidthPx.coerceIn(120, 2200)
+        val safeWidth = targetWidthPx.coerceIn(240, 3600)
         val normRot = ((rotationDegrees % 360) + 360) % 360
         val cacheKey = if (recolorActive && recolorKeepHue) {
             "p${pageIndex}_w${safeWidth}_r${normRot}_kh_${lightColor}_${darkColor}_${reverseVideo}"
@@ -143,11 +143,28 @@ class PdfEngine(private val context: Context) {
                 if (pageIndex < 0 || pageIndex >= r.pageCount) return@withLock null
                 r.openPage(pageIndex).use { page ->
                     val isSwapped = normRot == 90 || normRot == 270
-                    val srcW = if (isSwapped) page.height else page.width
-                    val srcH = if (isSwapped) page.width else page.height
-                    val scale = safeWidth.toFloat() / srcW.coerceAtLeast(1).toFloat()
-                    val bmpW = safeWidth
-                    val bmpH = (srcH * scale).toInt().coerceIn(1, 4096)
+                    val srcW = (if (isSwapped) page.height else page.width).coerceAtLeast(1)
+                    val srcH = (if (isSwapped) page.width else page.height).coerceAtLeast(1)
+
+                    var scale = safeWidth.toFloat() / srcW.toFloat()
+                    var bmpW = safeWidth
+                    var bmpH = (srcH * scale).toInt().coerceAtLeast(1)
+
+                    // Guard against huge aspect ratios or OOM on scanned posters (max ~48 MB ARGB_8888)
+                    val maxHeight = 5120
+                    if (bmpH > maxHeight) {
+                        val clamp = maxHeight.toFloat() / bmpH.toFloat()
+                        bmpW = (bmpW * clamp).toInt().coerceAtLeast(120)
+                        bmpH = maxHeight
+                        scale = bmpW.toFloat() / srcW.toFloat()
+                    }
+                    val maxPixels = 12_000_000L
+                    if (bmpW.toLong() * bmpH.toLong() > maxPixels) {
+                        val clamp = kotlin.math.sqrt(maxPixels.toDouble() / (bmpW.toDouble() * bmpH.toDouble())).toFloat()
+                        bmpW = (bmpW * clamp).toInt().coerceAtLeast(120)
+                        bmpH = (bmpH * clamp).toInt().coerceAtLeast(120)
+                        scale = bmpW.toFloat() / srcW.toFloat()
+                    }
 
                     val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
                     bmp.eraseColor(Color.WHITE)

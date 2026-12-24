@@ -68,6 +68,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
     private var searchJob: Job? = null
     private var toastJob: Job? = null
+    private var prefetchJob: Job? = null
 
     fun openDocument(uri: Uri, displayName: String) {
         persistCurrentPosition()
@@ -190,6 +191,20 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             darkColor = dark,
             reverseVideo = s.recolorReverseVideo
         )
+    }
+
+    fun prefetchAround(pageIndex: Int, targetWidthPx: Int) {
+        val count = _uiState.value.pageCount
+        if (count <= 1) return
+        prefetchJob?.cancel()
+        prefetchJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(90)
+            val neighbors = listOf(pageIndex + 1, pageIndex + 2, pageIndex - 1)
+                .filter { it in 0 until count }
+            for (p in neighbors) {
+                renderPage(p, targetWidthPx)
+            }
+        }
     }
 
     fun onVisiblePageChanged(pageIndex: Int) {

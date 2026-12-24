@@ -8,6 +8,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroidSize
@@ -69,6 +70,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -109,6 +111,21 @@ fun ReaderScreen(
 
     var scale by remember { mutableFloatStateOf(uiState.zoom.coerceIn(1f, 4f)) }
     var offset by remember { mutableStateOf(Offset.Zero) }
+    var settledZoomBucket by remember { mutableFloatStateOf(1f) }
+
+    // Quantize & debounce zoom so pinching stays smooth while settled zoom re-renders crisp vectors
+    LaunchedEffect(scale) {
+        val targetBucket = when {
+            scale <= 1.15f -> 1.0f
+            scale <= 1.75f -> 1.5f
+            scale <= 2.5f -> 2.25f
+            else -> 3.0f
+        }
+        if (targetBucket != settledZoomBucket) {
+            kotlinx.coroutines.delay(140)
+            settledZoomBucket = targetBucket
+        }
+    }
 
     val settings = uiState.settings
     val isDual = settings.dualPage
@@ -246,6 +263,15 @@ fun ReaderScreen(
                 val containerHeightDp = maxHeight
                 val isBestFit = settings.fitMode == FitMode.BEST_FIT
 
+                // Supersample 1.5x even at 1x zoom so small body text & equations look razor sharp
+                val basePageWidthPx = if (isDual) (containerWidthPx / 2).coerceAtLeast(240) else containerWidthPx
+                val renderWidthPx = (basePageWidthPx * 1.5f * settledZoomBucket).toInt().coerceIn(480, 3200)
+
+                // Warm cache for adjacent pages so scrolling feels instant
+                LaunchedEffect(firstVisiblePage, renderWidthPx, uiState.rotationDegrees, settings.recolor) {
+                    viewModel.prefetchAround(firstVisiblePage, renderWidthPx)
+                }
+
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
@@ -277,7 +303,7 @@ fun ReaderScreen(
                                     pageIndex = leftPage,
                                     uiState = uiState,
                                     viewModel = viewModel,
-                                    targetWidthPx = (containerWidthPx / 2).coerceAtLeast(240),
+                                    targetWidthPx = renderWidthPx,
                                     colorFilter = recolorColorFilter,
                                     bestFitHeightDp = if (isBestFit) (containerHeightDp - 80.dp) else null,
                                     modifier = Modifier.weight(1f)
@@ -287,7 +313,7 @@ fun ReaderScreen(
                                         pageIndex = rightPage,
                                         uiState = uiState,
                                         viewModel = viewModel,
-                                        targetWidthPx = (containerWidthPx / 2).coerceAtLeast(240),
+                                        targetWidthPx = renderWidthPx,
                                         colorFilter = recolorColorFilter,
                                         bestFitHeightDp = if (isBestFit) (containerHeightDp - 80.dp) else null,
                                         modifier = Modifier.weight(1f)
@@ -301,7 +327,7 @@ fun ReaderScreen(
                                 pageIndex = rowIndex,
                                 uiState = uiState,
                                 viewModel = viewModel,
-                                targetWidthPx = containerWidthPx,
+                                targetWidthPx = renderWidthPx,
                                 colorFilter = recolorColorFilter,
                                 bestFitHeightDp = if (isBestFit) (containerHeightDp - 88.dp) else null,
                                 modifier = Modifier.fillMaxWidth()
@@ -637,16 +663,8 @@ private fun PdfPageTile(
     }
 
     val settings = uiState.settings
-    var bitmap by remember(
-        pageIndex,
-        targetWidthPx,
-        rot,
-        settings.recolor,
-        settings.recolorKeepHue,
-        settings.recolorLightHex,
-        settings.recolorDarkHex,
-        settings.recolorReverseVideo
-    ) { mutableStateOf<Bitmap?>(null) }
+    // Key only by pageIndex/rotation so zoom & recolor updates never flash a blank page
+    var bitmap by remember(pageIndex, rot) { mutableStateOf<Bitmap?>(null) }
 
     LaunchedEffect(
         pageIndex,
@@ -658,11 +676,14 @@ private fun PdfPageTile(
         settings.recolorDarkHex,
         settings.recolorReverseVideo
     ) {
-        bitmap = viewModel.renderPage(pageIndex, targetWidthPx)
+        val rendered = viewModel.renderPage(pageIndex, targetWidthPx)
+        if (rendered != null) {
+            bitmap = rendered
+        }
     }
 
     val hasSearchMatch = uiState.searchMatches.any { it.pageIndex == pageIndex }
-    val placeholderColor = if (settings.recolor) SkullzColors.Surface else Color(0xFF1F1F1F)
+    val placeholderColor = if (settings.recolor) SkullzColors.Surface else Color(0xFF1A1A1A)
 
     val boxModifier = if (bestFitHeightDp != null) {
         modifier.height(bestFitHeightDp).aspectRatio(ratio, matchHeightConstraintsFirst = true)
@@ -671,7 +692,9 @@ private fun PdfPageTile(
     }
 
     Box(
-        modifier = boxModifier.background(placeholderColor),
+        modifier = boxModifier
+            .background(placeholderColor)
+            .border(0.5.dp, SkullzColors.Border.copy(alpha = 0.45f)),
         contentAlignment = Alignment.Center
     ) {
         val bmp = bitmap
@@ -681,6 +704,7 @@ private fun PdfPageTile(
                 contentDescription = "Page ${pageIndex + 1}",
                 contentScale = ContentScale.Fit,
                 colorFilter = colorFilter,
+                filterQuality = FilterQuality.High,
                 modifier = Modifier.fillMaxSize()
             )
         } else {
