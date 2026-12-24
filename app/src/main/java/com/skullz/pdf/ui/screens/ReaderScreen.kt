@@ -412,14 +412,18 @@ fun ReaderScreen(
                                         // Apply chosen page-turn animation + zoom in ONE layer for smooth performance
                                         when (pageTurnAnim) {
                                             PageTurnAnimation.CURL -> {
-                                                // Realistic physical paper leaf curve from spine edge
+                                                // Realistic physical paper leaf curve from spine edge (center pivot when resting/zooming!)
                                                 val bend = pageOffset * 28f
                                                 rotationY = bend
                                                 cameraDistance = 14f * density.density
-                                                transformOrigin = TransformOrigin(
-                                                    pivotFractionX = if (pageOffset >= 0f) 0f else 1f,
-                                                    pivotFractionY = 0.5f
-                                                )
+                                                transformOrigin = if (absOffset < 0.001f) {
+                                                    TransformOrigin.Center
+                                                } else {
+                                                    TransformOrigin(
+                                                        pivotFractionX = if (pageOffset >= 0f) 0f else 1f,
+                                                        pivotFractionY = 0.5f
+                                                    )
+                                                }
                                                 val leafScale = 1f - (absOffset * 0.08f)
                                                 scaleX = scale * leafScale
                                                 scaleY = scale * (1f - (absOffset * 0.03f))
@@ -430,10 +434,14 @@ fun ReaderScreen(
                                             PageTurnAnimation.BOOK_3D -> {
                                                 rotationY = pageOffset * 38f
                                                 cameraDistance = 16f * density.density
-                                                transformOrigin = TransformOrigin(
-                                                    pivotFractionX = if (pageOffset >= 0f) 0f else 1f,
-                                                    pivotFractionY = 0.5f
-                                                )
+                                                transformOrigin = if (absOffset < 0.001f) {
+                                                    TransformOrigin.Center
+                                                } else {
+                                                    TransformOrigin(
+                                                        pivotFractionX = if (pageOffset >= 0f) 0f else 1f,
+                                                        pivotFractionY = 0.5f
+                                                    )
+                                                }
                                                 scaleX = scale * (1f - absOffset * 0.08f)
                                                 scaleY = scale * (1f - absOffset * 0.08f)
                                                 alpha = 1f - (absOffset * 0.4f)
