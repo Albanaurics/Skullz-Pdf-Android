@@ -13,8 +13,8 @@ class PreferencesStore(context: Context) {
     fun loadSettings(): ReaderSettings {
         val fitName = prefs.getString(KEY_FIT_MODE, FitMode.WIDTH.name) ?: FitMode.WIDTH.name
         val fitMode = FitMode.entries.find { it.name == fitName } ?: FitMode.WIDTH
-        val modeName = prefs.getString(KEY_READING_MODE, ReadingMode.SCROLL.name) ?: ReadingMode.SCROLL.name
-        val readingMode = ReadingMode.entries.find { it.name == modeName } ?: ReadingMode.SCROLL
+        val modeName = prefs.getString(KEY_READING_MODE, ReadingMode.PAGED.name) ?: ReadingMode.PAGED.name
+        val readingMode = ReadingMode.entries.find { it.name == modeName } ?: ReadingMode.PAGED
         val animName = prefs.getString(KEY_PAGE_TURN_ANIM, PageTurnAnimation.CURL.name) ?: PageTurnAnimation.CURL.name
         val pageTurnAnim = PageTurnAnimation.entries.find { it.name == animName } ?: PageTurnAnimation.CURL
         val rawActions = prefs.getString(KEY_QUICK_ACTIONS, null)

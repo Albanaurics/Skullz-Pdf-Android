@@ -1,7 +1,13 @@
 package com.skullz.pdf.ui.screens
 
 import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -12,6 +18,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculateCentroidSize
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
@@ -42,16 +49,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.automirrored.rounded.Subject
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.List
 import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Subject
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material.icons.rounded.ViewColumn
@@ -69,6 +76,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,6 +101,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.skullz.pdf.data.FitMode
 import com.skullz.pdf.data.PageTurnAnimation
 import com.skullz.pdf.data.QuickAction
@@ -107,8 +117,10 @@ import com.skullz.pdf.ui.components.RecolorSheet
 import com.skullz.pdf.ui.components.SearchBarOverlay
 import com.skullz.pdf.ui.components.TocSheet
 import com.skullz.pdf.ui.theme.SkullzColors
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 @Composable
 fun ReaderScreen(
@@ -124,8 +136,10 @@ fun ReaderScreen(
     var showReadingSettings by remember { mutableStateOf(false) }
     var showInfoDialog by remember { mutableStateOf(false) }
 
-    var scale by remember { mutableFloatStateOf(uiState.zoom.coerceIn(1f, 4f)) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
+    val scaleAnim = remember { Animatable(uiState.zoom.coerceIn(1f, 4f)) }
+    val offsetAnim = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
+    val scale by remember { derivedStateOf { scaleAnim.value } }
+    val offset by remember { derivedStateOf { offsetAnim.value } }
     var settledZoomBucket by remember { mutableFloatStateOf(1f) }
 
     var isScrubbing by remember { mutableStateOf(false) }
@@ -146,8 +160,23 @@ fun ReaderScreen(
             .coerceIn(0, (rowCount - 1).coerceAtLeast(0)),
         pageCount = { rowCount }
     )
+    val scope = rememberCoroutineScope()
 
-    // Debounce zoom bucket so pinching stays smooth while settled zoom re-renders crisp vectors
+    // Proper Android back button/gesture handling inside the reader
+    BackHandler(enabled = true) {
+        when {
+            uiState.isSearchActive -> viewModel.closeSearch()
+            chromeVisible -> chromeVisible = false
+            else -> onCloseDocument()
+        }
+    }
+
+    val latestReadingMode by rememberUpdatedState(readingMode)
+    val latestTapZonesEnabled by rememberUpdatedState(settings.tapZonesEnabled)
+    val latestChromeVisible by rememberUpdatedState(chromeVisible)
+    val latestSearchActive by rememberUpdatedState(uiState.isSearchActive)
+
+    // Debounce zoom bucket so pinching stays silky-smooth while settled zoom re-renders crisp vectors
     LaunchedEffect(scale) {
         val targetBucket = when {
             scale <= 1.15f -> 1.0f
@@ -171,9 +200,8 @@ fun ReaderScreen(
             .coerceIn(0, (uiState.pageCount - 1).coerceAtLeast(0))
         viewModel.onVisiblePageChanged(page)
         if (!isScrubbing) scrubPage = page.toFloat()
-        if (isPagedOrReflow && scale > 1.02f) {
-            // Reset pan smoothly when turning pages in Book mode
-            offset = Offset.Zero
+        if (isPagedOrReflow && scaleAnim.value > 1.02f) {
+            offsetAnim.snapTo(Offset.Zero)
         }
     }
 
@@ -193,10 +221,24 @@ fun ReaderScreen(
         if (delta == 0) return@LaunchedEffect
         val targetRow = (activeRow + delta).coerceIn(0, rowCount - 1)
         if (isPagedOrReflow) {
-            if (pageTurnAnim == PageTurnAnimation.NONE) {
-                pagerState.scrollToPage(targetRow)
-            } else {
-                pagerState.animateScrollToPage(targetRow)
+            when (pageTurnAnim) {
+                PageTurnAnimation.NONE -> pagerState.scrollToPage(targetRow)
+                PageTurnAnimation.CURL -> pagerState.animateScrollToPage(
+                    page = targetRow,
+                    animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing)
+                )
+                PageTurnAnimation.BOOK_3D -> pagerState.animateScrollToPage(
+                    page = targetRow,
+                    animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing)
+                )
+                PageTurnAnimation.FADE -> pagerState.animateScrollToPage(
+                    page = targetRow,
+                    animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
+                )
+                PageTurnAnimation.SLIDE -> pagerState.animateScrollToPage(
+                    page = targetRow,
+                    animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing)
+                )
             }
         } else {
             listState.animateScrollToItem(targetRow)
@@ -207,9 +249,9 @@ fun ReaderScreen(
     LaunchedEffect(readingMode, isDual) {
         val row = (if (isDual) uiState.currentPage / 2 else uiState.currentPage)
             .coerceIn(0, rowCount - 1)
-        offset = Offset.Zero
+        offsetAnim.snapTo(Offset.Zero)
         if (readingMode == ReadingMode.REFLOW) {
-            scale = 1f
+            scaleAnim.snapTo(1f)
         }
         if (isPagedOrReflow) {
             pagerState.scrollToPage(row)
@@ -285,11 +327,12 @@ fun ReaderScreen(
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(settings.tapZonesEnabled, uiState.isSearchActive, readingMode) {
+                    .pointerInput(Unit) {
                         detectTapGestures(
                             onTap = { tapOffset ->
-                                if (uiState.isSearchActive) return@detectTapGestures
-                                if (!settings.tapZonesEnabled || chromeVisible) {
+                                if (latestSearchActive) return@detectTapGestures
+                                val zoomed = scaleAnim.value > 1.05f
+                                if (!latestTapZonesEnabled || latestChromeVisible || zoomed) {
                                     chromeVisible = !chromeVisible
                                     return@detectTapGestures
                                 }
@@ -300,72 +343,122 @@ fun ReaderScreen(
                                     else -> chromeVisible = true
                                 }
                             },
-                            onDoubleTap = {
-                                if (readingMode == ReadingMode.REFLOW) return@detectTapGestures
-                                if (scale > 1.05f) {
-                                    scale = 1f
-                                    offset = Offset.Zero
-                                    viewModel.updateZoom(1f)
-                                } else {
-                                    scale = 2.0f
-                                    offset = Offset.Zero
-                                    viewModel.updateZoom(2.0f)
+                            onDoubleTap = { tapOffset ->
+                                if (latestReadingMode == ReadingMode.REFLOW) return@detectTapGestures
+                                scope.launch {
+                                    if (scaleAnim.value > 1.05f) {
+                                        launch { scaleAnim.animateTo(1f, spring(stiffness = 380f)) }
+                                        launch { offsetAnim.animateTo(Offset.Zero, spring(stiffness = 380f)) }
+                                        viewModel.updateZoom(1f)
+                                    } else {
+                                        val targetScale = 2.2f
+                                        val center = Offset(size.width * 0.5f, size.height * 0.5f)
+                                        val maxPanX = (size.width * (targetScale - 1f)) * 0.5f
+                                        val maxPanY = (size.height * (targetScale - 1f)) * 0.5f
+                                        // Zoom straight into the double-tapped point
+                                        val rawX = (center.x - tapOffset.x) * (targetScale - 1f)
+                                        val rawY = (center.y - tapOffset.y) * (targetScale - 1f)
+                                        val targetOffset = Offset(
+                                            x = rawX.coerceIn(-maxPanX, maxPanX),
+                                            y = if (latestReadingMode == ReadingMode.PAGED) {
+                                                rawY.coerceIn(-maxPanY, maxPanY)
+                                            } else {
+                                                0f
+                                            }
+                                        )
+                                        launch { scaleAnim.animateTo(targetScale, spring(stiffness = 340f)) }
+                                        launch { offsetAnim.animateTo(targetOffset, spring(stiffness = 340f)) }
+                                        viewModel.updateZoom(targetScale)
+                                    }
                                 }
                             }
                         )
                     }
-                    // Full 2D zoom & smooth panning (works properly in both Portrait AND Landscape!)
-                    .pointerInput(readingMode) {
-                        if (readingMode == ReadingMode.REFLOW) return@pointerInput
+                    // True focal-point pinch zoom + silky-smooth 2D panning
+                    .pointerInput(Unit) {
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false)
                             do {
                                 val event = awaitPointerEvent()
+                                if (latestReadingMode == ReadingMode.REFLOW) continue
+
                                 val pointerCount = event.changes.count { it.pressed }
-                                if (pointerCount >= 2 || scale > 1.02f) {
+                                val currScale = scaleAnim.value
+                                val currOffset = offsetAnim.value
+
+                                if (pointerCount >= 2 || currScale > 1.02f) {
                                     val zoomChange = event.calculateZoom()
                                     val panChange = event.calculatePan()
                                     val centroidSize = event.calculateCentroidSize(useCurrent = false)
-                                    val isPinch = pointerCount >= 2 && (abs(1f - zoomChange) > 0.004f || centroidSize > 0f)
+                                    val isPinch = pointerCount >= 2 &&
+                                        (abs(1f - zoomChange) > 0.002f || centroidSize > 0f)
 
                                     if (isPinch) {
-                                        val nextScale = (scale * zoomChange).coerceIn(1f, 4f)
+                                        val nextScale = (currScale * zoomChange).coerceIn(1f, 4f)
+                                        val ratio = nextScale / currScale.coerceAtLeast(0.01f)
+                                        val centroid = event.calculateCentroid(useCurrent = true)
+                                        val center = Offset(size.width * 0.5f, size.height * 0.5f)
                                         val maxPanX = (size.width * (nextScale - 1f)) * 0.5f
                                         val maxPanY = (size.height * (nextScale - 1f)) * 0.5f
-                                        scale = nextScale
-                                        offset = if (nextScale <= 1.01f) {
+
+                                        val nextOffset = if (nextScale <= 1.01f) {
                                             Offset.Zero
                                         } else {
+                                            // Anchor zoom strictly around the user's fingers
+                                            val anchoredX = (currOffset.x + panChange.x) * ratio -
+                                                (centroid.x - center.x) * (ratio - 1f)
+                                            val anchoredY = if (latestReadingMode == ReadingMode.PAGED) {
+                                                (currOffset.y + panChange.y) * ratio -
+                                                    (centroid.y - center.y) * (ratio - 1f)
+                                            } else {
+                                                0f
+                                            }
                                             Offset(
-                                                x = (offset.x + panChange.x).coerceIn(-maxPanX, maxPanX),
-                                                y = (offset.y + panChange.y).coerceIn(-maxPanY, maxPanY)
+                                                x = anchoredX.coerceIn(-maxPanX, maxPanX),
+                                                y = anchoredY.coerceIn(-maxPanY, maxPanY)
                                             )
+                                        }
+
+                                        scope.launch {
+                                            scaleAnim.snapTo(nextScale)
+                                            offsetAnim.snapTo(nextOffset)
                                         }
                                         viewModel.updateZoom(nextScale)
                                         event.changes.forEach { if (it.positionChanged()) it.consume() }
-                                    } else if (scale > 1.02f && pointerCount == 1) {
-                                        val maxPanX = (size.width * (scale - 1f)) * 0.5f
-                                        val maxPanY = (size.height * (scale - 1f)) * 0.5f
+                                    } else if (currScale > 1.02f && pointerCount == 1) {
+                                        val maxPanX = (size.width * (currScale - 1f)) * 0.5f
+                                        val maxPanY = (size.height * (currScale - 1f)) * 0.5f
 
-                                        if (readingMode == ReadingMode.PAGED) {
-                                            // Full smooth X + Y pan in Book mode so you can inspect the entire zoomed page!
-                                            val nextX = (offset.x + panChange.x).coerceIn(-maxPanX, maxPanX)
-                                            val nextY = (offset.y + panChange.y).coerceIn(-maxPanY, maxPanY)
-                                            offset = Offset(nextX, nextY)
+                                        if (latestReadingMode == ReadingMode.PAGED) {
+                                            val nextOffset = Offset(
+                                                x = (currOffset.x + panChange.x).coerceIn(-maxPanX, maxPanX),
+                                                y = (currOffset.y + panChange.y).coerceIn(-maxPanY, maxPanY)
+                                            )
+                                            scope.launch { offsetAnim.snapTo(nextOffset) }
                                             event.changes.forEach { if (it.positionChanged()) it.consume() }
                                         } else {
-                                            // Scroll mode: allow horizontal pan + keep vertical LazyColumn scrolling natural
+                                            // Scroll mode: smooth horizontal pan while keeping vertical LazyColumn scroll effortless
                                             if (abs(panChange.x) > abs(panChange.y) * 0.6f && maxPanX > 0f) {
-                                                offset = Offset(
-                                                    x = (offset.x + panChange.x).coerceIn(-maxPanX, maxPanX),
-                                                    y = offset.y
+                                                val nextOffset = Offset(
+                                                    x = (currOffset.x + panChange.x).coerceIn(-maxPanX, maxPanX),
+                                                    y = 0f
                                                 )
+                                                scope.launch { offsetAnim.snapTo(nextOffset) }
                                                 event.changes.forEach { if (it.positionChanged()) it.consume() }
                                             }
                                         }
                                     }
                                 }
                             } while (event.changes.any { it.pressed })
+
+                            // Snap gently back to exact 1.0x centered if user pinched near minimum zoom
+                            if (scaleAnim.value < 1.03f && scaleAnim.value != 1f) {
+                                scope.launch {
+                                    launch { scaleAnim.animateTo(1f, spring(stiffness = 420f)) }
+                                    launch { offsetAnim.animateTo(Offset.Zero, spring(stiffness = 420f)) }
+                                }
+                                viewModel.updateZoom(1f)
+                            }
                         }
                     }
             ) {
@@ -393,7 +486,7 @@ fun ReaderScreen(
                     ReadingMode.PAGED -> {
                         HorizontalPager(
                             state = pagerState,
-                            pageSpacing = if (pageTurnAnim == PageTurnAnimation.SLIDE) 12.dp else 0.dp,
+                            pageSpacing = if (pageTurnAnim == PageTurnAnimation.SLIDE) 14.dp else 0.dp,
                             beyondViewportPageCount = 1,
                             userScrollEnabled = scale <= 1.02f,
                             modifier = Modifier
@@ -403,37 +496,60 @@ fun ReaderScreen(
                             val pageOffset = ((pagerState.currentPage - rowIndex) +
                                 pagerState.currentPageOffsetFraction).coerceIn(-1f, 1f)
                             val absOffset = abs(pageOffset)
+                            val isTurningOut = pageOffset > 0f // page peeling away to the left
+                            val zOrder = if (pageTurnAnim == PageTurnAnimation.CURL) {
+                                // Keep the peeling top page ABOVE the revealed underlying page
+                                if (pageOffset >= 0f) 1f else 0f
+                            } else {
+                                1f - absOffset
+                            }
 
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
+                                    .zIndex(zOrder)
                                     .clipToBounds()
                                     .graphicsLayer {
-                                        // Apply chosen page-turn animation + zoom in ONE layer for smooth performance
+                                        val s = scale
+                                        val o = offset
+
                                         when (pageTurnAnim) {
                                             PageTurnAnimation.CURL -> {
-                                                // Realistic physical paper leaf curve from spine edge (center pivot when resting/zooming!)
-                                                val bend = pageOffset * 28f
-                                                rotationY = bend
-                                                cameraDistance = 14f * density.density
-                                                transformOrigin = if (absOffset < 0.001f) {
-                                                    TransformOrigin.Center
+                                                if (absOffset < 0.001f) {
+                                                    // Resting page: ALWAYS pure center zoom & pan
+                                                    transformOrigin = TransformOrigin.Center
+                                                    scaleX = s
+                                                    scaleY = s
+                                                    translationX = o.x
+                                                    translationY = o.y
+                                                    rotationY = 0f
+                                                    alpha = 1f
+                                                } else if (isTurningOut) {
+                                                    // Physical top leaf curving smoothly over the left spine
+                                                    val eased = sin(absOffset * Math.PI * 0.5).toFloat()
+                                                    transformOrigin = TransformOrigin(0f, 0.5f)
+                                                    cameraDistance = 12f * density.density
+                                                    rotationY = -eased * 44f
+                                                    translationX = (size.width * pageOffset * 0.35f) + o.x
+                                                    translationY = o.y
+                                                    scaleX = s * (1f - eased * 0.14f)
+                                                    scaleY = s * (1f - eased * 0.04f)
+                                                    alpha = (1f - eased * 0.28f).coerceIn(0f, 1f)
                                                 } else {
-                                                    TransformOrigin(
-                                                        pivotFractionX = if (pageOffset >= 0f) 0f else 1f,
-                                                        pivotFractionY = 0.5f
-                                                    )
+                                                    // Underneath page stays flat & rises subtly into view
+                                                    val reveal = 1f - absOffset
+                                                    transformOrigin = TransformOrigin.Center
+                                                    translationX = (size.width * pageOffset) + o.x
+                                                    translationY = o.y
+                                                    rotationY = 0f
+                                                    val underScale = 0.965f + (0.035f * reveal)
+                                                    scaleX = s * underScale
+                                                    scaleY = s * underScale
+                                                    alpha = 0.85f + (0.15f * reveal)
                                                 }
-                                                val leafScale = 1f - (absOffset * 0.08f)
-                                                scaleX = scale * leafScale
-                                                scaleY = scale * (1f - (absOffset * 0.03f))
-                                                alpha = 1f - (absOffset * 0.25f)
-                                                translationX = offset.x
-                                                translationY = offset.y
                                             }
                                             PageTurnAnimation.BOOK_3D -> {
-                                                rotationY = pageOffset * 38f
-                                                cameraDistance = 16f * density.density
+                                                val eased = sin(absOffset * Math.PI * 0.5).toFloat()
                                                 transformOrigin = if (absOffset < 0.001f) {
                                                     TransformOrigin.Center
                                                 } else {
@@ -442,25 +558,40 @@ fun ReaderScreen(
                                                         pivotFractionY = 0.5f
                                                     )
                                                 }
-                                                scaleX = scale * (1f - absOffset * 0.08f)
-                                                scaleY = scale * (1f - absOffset * 0.08f)
-                                                alpha = 1f - (absOffset * 0.4f)
-                                                translationX = offset.x
-                                                translationY = offset.y
+                                                cameraDistance = 16f * density.density
+                                                rotationY = (if (pageOffset >= 0f) -1f else 1f) * eased * 42f
+                                                scaleX = s * (1f - eased * 0.08f)
+                                                scaleY = s * (1f - eased * 0.06f)
+                                                alpha = 1f - (eased * 0.35f)
+                                                translationX = o.x
+                                                translationY = o.y
                                             }
                                             PageTurnAnimation.FADE -> {
-                                                // Keep page centered and crossfade gently like e-ink
-                                                translationX = (size.width * pageOffset) + offset.x
-                                                translationY = offset.y
+                                                transformOrigin = TransformOrigin.Center
+                                                translationX = (size.width * pageOffset) + o.x
+                                                translationY = o.y
                                                 alpha = (1f - absOffset * 1.15f).coerceIn(0f, 1f)
-                                                scaleX = scale
-                                                scaleY = scale
+                                                scaleX = s
+                                                scaleY = s
+                                                rotationY = 0f
                                             }
-                                            PageTurnAnimation.SLIDE, PageTurnAnimation.NONE -> {
-                                                scaleX = scale
-                                                scaleY = scale
-                                                translationX = offset.x
-                                                translationY = offset.y
+                                            PageTurnAnimation.SLIDE -> {
+                                                transformOrigin = TransformOrigin.Center
+                                                scaleX = s * (1f - absOffset * 0.025f)
+                                                scaleY = s * (1f - absOffset * 0.025f)
+                                                translationX = o.x
+                                                translationY = o.y
+                                                rotationY = 0f
+                                                alpha = 1f
+                                            }
+                                            PageTurnAnimation.NONE -> {
+                                                transformOrigin = TransformOrigin.Center
+                                                scaleX = s
+                                                scaleY = s
+                                                translationX = o.x
+                                                translationY = o.y
+                                                rotationY = 0f
+                                                alpha = 1f
                                             }
                                         }
                                     }
@@ -469,40 +600,51 @@ fun ReaderScreen(
                                     .padding(horizontal = 4.dp, vertical = 14.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                BookSinglePageContent(
-                                    rowIndex = rowIndex,
-                                    isDual = isDual,
-                                    uiState = uiState,
-                                    viewModel = viewModel,
-                                    renderWidthPx = renderWidthPx,
-                                    colorFilter = recolorColorFilter
-                                )
+                                Box(
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
+                                    BookSinglePageContent(
+                                        rowIndex = rowIndex,
+                                        isDual = isDual,
+                                        uiState = uiState,
+                                        viewModel = viewModel,
+                                        renderWidthPx = renderWidthPx,
+                                        colorFilter = recolorColorFilter
+                                    )
+                                }
 
-                                // Dynamic paper spine shadow overlay during Paper Curl turn
-                                if (pageTurnAnim == PageTurnAnimation.CURL && absOffset > 0.01f) {
-                                    val shadowAlpha = (absOffset * 0.55f).coerceIn(0f, 0.55f)
-                                    val brush = if (pageOffset >= 0f) {
-                                        Brush.horizontalGradient(
-                                            colors = listOf(
-                                                Color.Black.copy(alpha = shadowAlpha),
-                                                Color.Black.copy(alpha = shadowAlpha * 0.25f),
-                                                Color.Transparent
-                                            )
+                                // Soft layered spine shadow for physical Paper Curl depth
+                                if (pageTurnAnim == PageTurnAnimation.CURL && absOffset > 0.008f) {
+                                    if (isTurningOut) {
+                                        val edgeAlpha = (absOffset * 0.52f).coerceIn(0f, 0.52f)
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(
+                                                    Brush.horizontalGradient(
+                                                        0f to Color.Black.copy(alpha = edgeAlpha),
+                                                        0.12f to Color.Black.copy(alpha = edgeAlpha * 0.42f),
+                                                        0.4f to Color.Transparent,
+                                                        0.94f to Color.Transparent,
+                                                        1f to Color.Black.copy(alpha = edgeAlpha * 0.3f)
+                                                    )
+                                                )
                                         )
                                     } else {
-                                        Brush.horizontalGradient(
-                                            colors = listOf(
-                                                Color.Transparent,
-                                                Color.Black.copy(alpha = shadowAlpha * 0.25f),
-                                                Color.Black.copy(alpha = shadowAlpha)
-                                            )
+                                        // Ambient cast shadow lifting off the underneath page
+                                        val castAlpha = (absOffset * 0.38f).coerceIn(0f, 0.38f)
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(
+                                                    Brush.horizontalGradient(
+                                                        0f to Color.Black.copy(alpha = castAlpha),
+                                                        0.45f to Color.Black.copy(alpha = castAlpha * 0.3f),
+                                                        1f to Color.Transparent
+                                                    )
+                                                )
                                         )
                                     }
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .background(brush)
-                                    )
                                 }
                             }
                         }
@@ -532,9 +674,10 @@ fun ReaderScreen(
                                     .graphicsLayer {
                                         when (pageTurnAnim) {
                                             PageTurnAnimation.CURL, PageTurnAnimation.BOOK_3D -> {
-                                                rotationY = pageOffset * 18f
+                                                val eased = sin(absOffset * Math.PI * 0.5).toFloat()
+                                                rotationY = (if (pageOffset >= 0f) -1f else 1f) * eased * 22f
                                                 cameraDistance = 16f * density.density
-                                                alpha = 1f - (absOffset * 0.35f)
+                                                alpha = 1f - (eased * 0.32f)
                                             }
                                             PageTurnAnimation.FADE -> {
                                                 translationX = size.width * pageOffset
@@ -553,6 +696,7 @@ fun ReaderScreen(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .graphicsLayer {
+                                    transformOrigin = TransformOrigin.Center
                                     scaleX = scale
                                     scaleY = scale
                                     translationX = offset.x
@@ -607,8 +751,10 @@ fun ReaderScreen(
                 color = SkullzColors.SurfaceElevated.copy(alpha = 0.9f),
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.clickable {
-                    scale = 1f
-                    offset = Offset.Zero
+                    scope.launch {
+                        launch { scaleAnim.animateTo(1f, spring(stiffness = 380f)) }
+                        launch { offsetAnim.animateTo(Offset.Zero, spring(stiffness = 380f)) }
+                    }
                     viewModel.updateZoom(1f)
                 }
             ) {
@@ -787,7 +933,7 @@ fun ReaderScreen(
                         actions.forEach { action ->
                             when (action) {
                                 QuickAction.TOC -> BottomHudAction(
-                                    icon = Icons.Rounded.List,
+                                    icon = Icons.AutoMirrored.Rounded.List,
                                     label = "TOC",
                                     onClick = { showTocSheet = true }
                                 )
@@ -806,7 +952,7 @@ fun ReaderScreen(
                                     icon = when (readingMode) {
                                         ReadingMode.SCROLL -> Icons.Rounded.ViewAgenda
                                         ReadingMode.PAGED -> Icons.AutoMirrored.Rounded.MenuBook
-                                        ReadingMode.REFLOW -> Icons.Rounded.Subject
+                                        ReadingMode.REFLOW -> Icons.AutoMirrored.Rounded.Subject
                                     },
                                     label = readingMode.label,
                                     onClick = {

@@ -65,7 +65,7 @@ data class ReaderSettings(
     val recolorKeepHue: Boolean = false,
     val recolorReverseVideo: Boolean = false,
     val fitMode: FitMode = FitMode.WIDTH,
-    val readingMode: ReadingMode = ReadingMode.SCROLL,
+    val readingMode: ReadingMode = ReadingMode.PAGED,
     val pageTurnAnimation: PageTurnAnimation = PageTurnAnimation.CURL,
     val quickActions: List<QuickAction> = QuickAction.defaultActions,
     val dualPage: Boolean = false,
