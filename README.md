@@ -1,61 +1,29 @@
 # Skullz PDF for Android
 
-A lightweight, minimalist, OLED-dark PDF reader for Android inspired by desktop **Skullz PDF** (built in Kotlin + Jetpack Compose + native Android `PdfRenderer`).
+A minimal, fast, OLED-dark PDF reader for Android inspired by desktop **Skullz PDF**, built with Kotlin, Jetpack Compose, and native `PdfRenderer`.
 
 ## Features
 
-- **Minimalist & Fast**: Native Kotlin + Jetpack Compose UI matching desktop Skullz PDF's exact monochrome palette (`#0D0D0D` background, `#141414` panels, `#E5E5E5` ink, monospace status bar).
-- **Smooth Reader & Layouts**: Continuous scrolling, pinch-to-zoom & double-tap zoom, **Fit Width / Best Fit**, **Dual-Page (2-up)** view, and 90° clockwise rotation.
-- **Recolor / Dark Mode**:
-  - Fast GPU `ColorMatrix` recolor (zero pixel-loop overhead).
-  - Optional **Keep Hue** mode (`recolor-keephue`) to preserve diagram and photo colors while remapping luminance.
-  - **Reverse Video** toggle.
-  - Presets: *Skullz Dark*, *Catppuccin*, *Gruvbox*, *Sepia Paper*, *Midnight*, plus custom hex colors (`Light (BG)` / `Dark (FG)`).
-- **Search, TOC & Bookmarks**:
-  - Smart-case full-document search (via `pdfbox-android` for API 26+ compatibility) with progress bar, match count, and previous/next navigation.
-  - Filterable Table of Contents bottom sheet with indented hierarchy.
-  - Per-document Bookmarks (add, label, jump, delete).
-- **Storage & Intents**:
-  - Storage Access Framework file picker (`Open`).
-  - Registers for **Open with** (`ACTION_VIEW`) and **Share** (`ACTION_SEND`) intents from file managers, browsers, and chat apps.
-  - Recent documents list with reading progress and automatic per-file page/zoom/rotation/recolor history.
+- **Reading modes:** Book (default), continuous Scroll, and Text Reflow
+- **Page-turn animations:** Paper Curl, 3D Flip, Slide, Fade, or None
+- **Recolor / Dark mode:** Built-in presets (*Skullz Dark*, *OLED Black*, *Warm Sepia*, *Night Amber*, *Catppuccin*, *Gruvbox*, *Midnight*), custom hex colors, *Keep Hue*, and *Reverse Video*
+- **Readability:** Auto-crop white margins, 0–80% night dimmer, supersampled rendering, and focal-point pinch / double-tap zoom with full 2D panning
+- **Ergonomics:** One-handed tap zones, volume key page turns, Portrait/Landscape toggle, half-height live-preview Comfort sheet, and a customizable bottom quick bar
+- **Library & tools:** Smart-case search, filterable Table of Contents, bookmarks, reading-position history, and Open With / Share intent support
 
-## Building the APK
+## Download
 
-### Option 1: GitHub Actions (recommended — no local Android SDK needed)
+Grab the latest signed APK from the [Releases](https://github.com/Albanaurics/Skullz-Pdf-Android/releases) page (Android 8.0+ / API 26+).
 
-1. Push this folder to a GitHub repository.
-2. Open the **Actions** tab — the `Build Skullz PDF Android APK` workflow runs automatically on pushes to `main`/`master` (or manually via **Run workflow**).
-3. Download the `skullz-pdf-android-debug` artifact and install `app-debug.apk` on your Android device.
+## Build from Source
 
-### Option 2: Android Studio (local)
+1. Open this folder in **Android Studio** (JDK 17–21, Android SDK 35).
+2. Let Gradle sync and run on your device or emulator (`./gradlew assembleDebug`).
+3. For a signed release build (`./gradlew assembleRelease`), add your own local `keystore.properties` (gitignored):
 
-1. Open this folder in Android Studio (Ladybug or newer).
-2. Let Gradle sync (uses JDK 17 and Android SDK 35).
-3. Run on a connected device/emulator or click **Build → Build Bundle(s) / APK(s) → Build APK(s)**.
-
-## Project Structure
-
-```text
-app/src/main/java/com/skullz/pdf/
-├── SkullzPdfApp.kt              # PDFBoxResourceLoader init
-├── MainActivity.kt              # Edge-to-edge host, file picker, VIEW/SEND intents
-├── data/
-│   ├── Models.kt                # Settings, presets, TOC, bookmarks, search, metadata
-│   └── PreferencesStore.kt      # SharedPreferences persistence (settings, recents, history, bookmarks)
-├── pdf/
-│   ├── PdfEngine.kt             # Thread-safe PdfRenderer + LRU cache + PDFBox TOC/search
-│   └── RecolorProcessor.kt      # GPU ColorMatrix + Keep-Hue HSV pixel processor
-└── ui/
-    ├── ReaderViewModel.kt       # State & coroutine orchestration
-    ├── theme/Theme.kt           # Exact desktop Skullz PDF dark palette
-    ├── screens/
-    │   ├── HomeScreen.kt        # Minimalist landing screen & recent documents
-    │   └── ReaderScreen.kt      # Reader, gestures, dual-page, top/bottom bars
-    └── components/
-        ├── SearchBar.kt         # Smart-case search overlay
-        ├── TocSheet.kt          # Filterable Table of Contents modal sheet
-        ├── BookmarksSheet.kt    # Per-document bookmarks modal sheet
-        ├── RecolorSheet.kt      # Recolor presets, keep-hue, reverse-video, custom hex
-        └── DocInfoDialog.kt     # Key-value PDF metadata dialog
+```properties
+storeFile=your-release.jks
+storePassword=...
+keyAlias=...
+keyPassword=...
 ```
